@@ -1,0 +1,160 @@
+# Complex and realistic tsdb_collector.py config file
+# This config:
+# - Queries all Hoymiles inverters published by an OpenDTU from an MQTT server.
+# - Queries a Fronius SYMO GEN24 hybrid inverter via HTTP/solar_api.
+# - Queries all RF sensors received and published by a Lilygo SDR RTL 433 gateway (openmqttgateway) from an MQTT server.
+#   (Used to log all nearby temperature sensors, etc.)
+
+mqtt_server = "192.168.1.14:1883"
+data_dir = "data"
+
+quantize_timestamps = 100
+
+# # matches multiple levels (including none), and must be last level.
+# + matches exactly one level.
+topics = [
+    "solar/ac/power",
+    "solar/ac/yieldday",
+    "solar/ac/yieldtotal",
+    "solar/+/name",
+    "solar/+/+/name",
+    "solar/+/+/power",
+    "solar/+/+/voltage",
+    "solar/+/+/yieldday",
+    "solar/+/+/yieldtotal",
+    "solar/+/+/temperature",
+]
+
+mqttlog_topics = [
+    "openmqttgw/OMG_lilygo_rtl_433_ESP/RTL_433toMQTT/#",
+]
+
+[http]
+poll_interval_ms = 1000
+base_url = "http://192.168.1.15"
+
+[[http.urls]]
+url = "base_url/solar_api/v1/GetInverterRealtimeData.cgi?Scope=Device&DeviceId=1&DataCollection=CommonInverterData"
+base_topic = "main"
+
+[[http.urls.values]]
+path = "Body.Data.TOTAL_ENERGY.Value"
+topic = "inv/yieldtotal"
+
+[[http.urls]]
+url = "base_url/solar_api/v1/GetMeterRealtimeData.cgi?Scope=Device&DeviceId=0"
+base_topic = "main/meter"
+
+[[http.urls.values]]
+path = "Body.Data.PowerReal_P_Phase_1"
+topic = "p1"
+
+[[http.urls.values]]
+path = "Body.Data.PowerReal_P_Phase_2"
+topic = "p2"
+
+[[http.urls.values]]
+path = "Body.Data.PowerReal_P_Phase_3"
+topic = "p3"
+
+[[http.urls.values]]
+path = "Body.Data.EnergyReal_WAC_Sum_Consumed"
+topic = "e_consumed"
+
+[[http.urls.values]]
+path = "Body.Data.EnergyReal_WAC_Sum_Produced"
+topic = "yieldtotal"
+
+[[http.urls.values]]
+path = "Body.Data.PowerReal_P_Sum"
+topic = "power"
+
+[[http.urls]]
+url = "base_url/solar_api/v1/GetStorageRealtimeData.cgi?Scope=Device&DeviceId=0"
+base_topic = "main/bat"
+
+[[http.urls.values]]
+path = "Body.Data.Controller.Temperature_Cell"
+topic = "temperature"
+
+[[http.urls.values]]
+path = "Body.Data.Controller.StateOfCharge_Relative"
+topic = "soc"
+
+[[http.urls]]
+url = "base_url/components/inverter/readable"
+base_topic = "main"
+
+[[http.urls.values]]
+path = "Body.Data.0.channels.ACBRIDGE_POWERACTIVE_MEAN_01_F32"
+topic = "inv/p1"
+
+[[http.urls.values]]
+path = "Body.Data.0.channels.ACBRIDGE_POWERACTIVE_MEAN_02_F32"
+topic = "inv/p2"
+
+[[http.urls.values]]
+path = "Body.Data.0.channels.ACBRIDGE_POWERACTIVE_MEAN_03_F32"
+topic = "inv/p3"
+
+[[http.urls.values]]
+path = "Body.Data.0.channels.DEVICE_TEMPERATURE_AMBIENTMEAN_01_F32"
+topic = "inv/temperature"
+
+[[http.urls.values]]
+path = "Body.Data.0.channels.BAT_ENERGYACTIVE_ACTIVECHARGE_SUM_01_U64"
+topic = "bat/e_consumed"
+
+[[http.urls.values]]
+path = "Body.Data.0.channels.BAT_ENERGYACTIVE_ACTIVEDISCHARGE_SUM_01_U64"
+topic = "bat/yieldtotal"
+
+[[http.urls.values]]
+path = "Body.Data.0.channels.BAT_POWERACTIVE_MEAN_F32"
+topic = "bat/power"
+
+[[http.urls.values]]
+path = "Body.Data.0.channels.PV_POWERACTIVE_MEAN_01_F32"
+topic = "dc1/power"
+
+[[http.urls.values]]
+path = "Body.Data.0.channels.PV_POWERACTIVE_MEAN_02_F32"
+topic = "dc2/power"
+
+[[http.urls.values]]
+path = "Body.Data.0.channels.PV_ENERGYACTIVE_ACTIVE_SUM_01_U64"
+topic = "dc1/yieldtotal"
+
+[[http.urls.values]]
+path = "Body.Data.0.channels.PV_ENERGYACTIVE_ACTIVE_SUM_02_U64"
+topic = "dc2/yieldtotal"
+
+[[http.urls.values]]
+path = "Body.Data.0.channels.MODULE_TEMPERATURE_MEAN_01_F32"
+topic = "inv/temperature1"
+
+[[http.urls.values]]
+path = "Body.Data.0.channels.MODULE_TEMPERATURE_MEAN_03_F32"
+topic = "inv/temperature3"
+
+[[http.urls.values]]
+path = "Body.Data.0.channels.MODULE_TEMPERATURE_MEAN_04_F32"
+topic = "inv/temperature4"
+
+[[http.urls.values]]
+path = "Body.Data.0.channels.ACBRIDGE_POWERACTIVE_SUM_MEAN_F32"
+topic = "inv/power"
+
+[[http.urls.values]]
+path = "Body.Data.0.channels.FEEDINPOINT_FREQUENCY_MEAN_F32"
+topic = "inv/freq"
+
+[[http.urls.values]]
+path = "Body.Data.0.channels.PV_VOLTAGE_MEAN_01_F32"
+topic = "dc1/u"
+
+[[http.urls.values]]
+path = "Body.Data.0.channels.PV_VOLTAGE_MEAN_02_F32"
+topic = "dc2/u"
+
+# Comment at the end.

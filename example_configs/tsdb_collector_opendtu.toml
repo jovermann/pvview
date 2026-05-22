@@ -1,0 +1,22 @@
+# tsdb_collector.py config file
+# This config queries all Hoymiles inverters published by an OpenDTU from a MQTT server.
+
+mqtt_server = "192.168.1.14:1883"
+data_dir = "data"
+
+quantize_timestamps = 100
+
+# # matches multiple levels (including none), and must be the last level.
+# + matches exactly one level.
+topics = [
+    "solar/ac/power",
+    "solar/ac/yieldday",
+    "solar/ac/yieldtotal",
+    "solar/+/name",
+    "solar/+/+/name",
+    "solar/+/+/power",
+    "solar/+/+/voltage",
+    "solar/+/+/yieldday",
+    "solar/+/+/yieldtotal",
+    "solar/+/+/temperature",
+]

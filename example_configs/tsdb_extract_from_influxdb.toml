@@ -1,3 +1,8 @@
+# Realistic and complex config file for tsdb_extract_from_influxdb.py.
+#
+# This config file is used to extract PV data from an existing Influx DB
+# as a one off, to migrate from InfluxDB to pvview.
+#
 # InfluxDB -> TSDB extraction config
 # Empty mapping target ("") means this Influx field is discarded.
 # Optional per-target scaling can be appended after a comma:
