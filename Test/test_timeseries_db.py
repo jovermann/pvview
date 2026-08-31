@@ -17,6 +17,7 @@ from tsdb_collector import (
     save_collector_config,
 )
 from tsdb import get_cached_tsdb_file, write_downsampled_timeseries_db, stat_timeseries_db, write_series_array_timeseries_db
+from tsdb_extract_from_influxdb import _parse_config as parse_influx_extract_config
 from tsdb_server import _get_or_build_downsampled_day_points, get_virtual_series_points, save_virtual_series_config, VirtualSeriesDef
 
 
@@ -549,6 +550,32 @@ def test_cli_collect_requires_subscription(tmp_path):
     assert result.returncode == 2
     assert result.stderr == ""
     assert "--collect requires at least one topic via --topics or config" in result.stdout
+
+
+def test_influx_extract_config_loads_with_python310_toml_fallback(tmp_path):
+    config_path = tmp_path / "extract.toml"
+    config_path.write_text(
+        "\n".join(
+            [
+                "[influxdb]",
+                'url = "http://127.0.0.1:8086"',
+                'database = "housedata"',
+                "",
+                "[mapping]",
+                '"pvdata/power" = "main/inv/power,*1000"',
+                '"pvdata/ignored" = ""',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    config, mapping = parse_influx_extract_config(str(config_path))
+
+    assert config["influxdb"]["database"] == "housedata"
+    assert mapping[("pvdata", "power")][0].series == "main/inv/power"
+    assert mapping[("pvdata", "power")][0].scale_factor == 1000
+    assert mapping[("pvdata", "ignored")] == []
 
 
 def test_stat_timeseries_db_counts_bytes(tmp_path):

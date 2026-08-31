@@ -48,9 +48,12 @@ def _load_toml_dict(path: str) -> dict[str, Any]:
     try:
         import tomllib  # Python 3.11+
     except Exception:
-        import toml as tomllib  # type: ignore
-    with open(path, "rb") as f:
-        data = tomllib.load(f)
+        import toml  # type: ignore
+
+        data = toml.load(path)
+    else:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
     if not isinstance(data, dict):
         return {}
     return data

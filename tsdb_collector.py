@@ -1226,12 +1226,15 @@ def _load_toml_dict(path: str) -> dict[str, Any]:
         try:
             import tomllib  # Python 3.11+
         except Exception:  # pragma: no cover - fallback if tomllib missing
-            import toml as tomllib  # type: ignore
+            import toml  # type: ignore
+
+            data = toml.load(path)
+        else:
+            with open(path, "rb") as f:
+                data = tomllib.load(f)
     except Exception:
         return {}
     try:
-        with open(path, "rb") as f:
-            data = tomllib.load(f)
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
