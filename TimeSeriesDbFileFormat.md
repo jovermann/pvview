@@ -16,6 +16,7 @@ There are two types of files:
   These are compact but are not suitable for incremental writing.
 
 data_YYYY-MM-DD.tsdb: Original data. Not downsampled. Time Stream file.
+mqttlog_YYYY-MM-DD.tsdb: Original exploratory MQTT messages, keyed by topic. Time Stream file.
 dsda_YYYY-MM-DD.1s.tsdb: Downsampled to 1s buckets. Series Array file.
 dsda_YYYY-MM-DD.5s.tsdb: Downsampled to 5s buckets. Series Array file.
 dsda_YYYY-MM-DD.15s.tsdb: Downsampled to 15s buckets. Series Array file.
@@ -23,6 +24,7 @@ dsda_YYYY-MM-DD.1m.tsdb: Downsampled to 1m buckets. Series Array file.
 dsda_YYYY-MM-DD.5m.tsdb: Downsampled to 5m buckets. Series Array file.
 dsda_YYYY-MM-DD.15m.tsdb: Downsampled to 15m buckets. Series Array file.
 dsda_YYYY-MM-DD.1h.tsdb: Downsampled to 1h buckets. Series Array file.
+dsmq_YYYY-MM-DD.<level>.tsdb: Downsampled exploratory MQTT messages. Series Array file using the same levels as dsda files.
 
 Binary format
 -------------

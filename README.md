@@ -98,7 +98,7 @@ pvview uses UTC days for file names.
 
 - Raw collector files: `data_YYYY-MM-DD.tsdb`
 - Raw exploratory MQTT log files: `mqttlog_YYYY-MM-DD.tsdb`
-- Downsampled numeric files: `dsda_YYYY-MM-DD.<level>.tsdb`
+- Downsampled collector files: `dsda_YYYY-MM-DD.<level>.tsdb`
 - Downsampled MQTT log files: `dsmq_YYYY-MM-DD.<level>.tsdb`
 
 Downsample levels include:
@@ -107,8 +107,8 @@ Downsample levels include:
 1s, 5s, 15s, 1m, 5m, 15m, 1h
 ```
 
-The TSDB file format is documented in
-[TimeSeriesDbFileFormat.md](TimeSeriesDbFileFormat.md).
+See [TimeSeriesDbFileFormat.md](TimeSeriesDbFileFormat.md) for TSDB filenames
+and binary layouts, and [REST_API.md](REST_API.md) for the dashboard API.
 
 ## `tsdb_collector.py`
 
@@ -263,6 +263,20 @@ Use a fallback data directory for older or archived files (e.g. from InfluxDB ex
 ```bash
 uv run python tsdb_server.py --data-dir data --data-dir2 influx_data
 ```
+
+## Rust TSDB server
+
+Build and serve the example dataset with the existing dashboard UI.
+
+```bash
+cargo run --release --locked -- --data-dir example_data
+```
+
+Open `http://127.0.0.1:8081`. The Rust server defaults to `--data-dir data`
+and `--port 8081`. Use `--data-dir2 DIR` to look up missing TSDB files in a
+second directory and `--mem-limit MB` to set the retained cache budget
+(default 256 MiB). Dashboard, settings, and virtual-series edits write to the
+primary data directory. See [REST_API.md](REST_API.md) for the API contract.
 
 ## `tsdb_extract_from_influxdb.py`
 
