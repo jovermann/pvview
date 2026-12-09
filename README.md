@@ -266,17 +266,30 @@ uv run python tsdb_server.py --data-dir data --data-dir2 influx_data
 
 ## Rust TSDB server
 
-Build and serve the example dataset with the existing dashboard UI.
+Build the release executable in the project root and run it directly.
 
 ```bash
-cargo run --release --locked -- --data-dir example_data
+make
+./tsdb_server --data-dir example_data
 ```
 
-Open `http://127.0.0.1:8081`. The Rust server defaults to `--data-dir data`
-and `--port 8081`. Use `--data-dir2 DIR` to look up missing TSDB files in a
+Cargo is required to build the executable. Launching it uses the dashboard
+assets and data files from the checkout.
+
+Open `http://127.0.0.1:8080`. The Rust server defaults to `--data-dir data`
+and `--port 8080`. Use `--data-dir2 DIR` to look up missing TSDB files in a
 second directory and `--mem-limit MB` to set the retained cache budget
 (default 256 MiB). Dashboard, settings, and virtual-series edits write to the
 primary data directory. See [REST_API.md](REST_API.md) for the API contract.
+
+To serve the dashboard to other devices on your local network, bind to all
+IPv4 interfaces with `--host 0.0.0.0`.
+
+```bash
+./tsdb_server --host 0.0.0.0 --port 8080
+```
+
+From another device, open `http://<server-lan-ip>:8080`.
 
 ## `tsdb_extract_from_influxdb.py`
 

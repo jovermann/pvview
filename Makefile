@@ -1,4 +1,13 @@
-.PHONY: test lint
+.PHONY: tsdb_server test lint
+
+CARGO ?= cargo
+
+tsdb_server:
+	$(CARGO) build --release --locked --target-dir target --bin tsdb_server
+	@set -e; temp=$$(mktemp ./.tsdb_server.XXXXXX); \
+	trap 'rm -f -- "$$temp"' EXIT; \
+	install -m 755 target/release/tsdb_server "$$temp"; \
+	mv -f -- "$$temp" ./tsdb_server
 
 test:
 	uv run --group dev pytest -q Test

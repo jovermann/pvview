@@ -4,7 +4,7 @@
 `/api` prefix. The current API version is **23**. The dashboard checks that
 `GET /health` reports exactly that integer before proceeding.
 
-The Rust `tsdb_server` binary serves the same dashboard API on port 8081
+The Rust `tsdb_server` binary serves the same dashboard API on port 8080
 by default. It checks `--data-dir2` for missing TSDB files when a fallback
 directory is configured. Configuration JSON is always read from and written
 to the primary data directory. `--mem-limit` bounds retained caches in MiB.

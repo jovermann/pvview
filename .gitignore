@@ -10,3 +10,4 @@ uv.lock
 *~
 .dirdb
 /target/
+/tsdb_server

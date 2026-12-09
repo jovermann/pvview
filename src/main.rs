@@ -485,7 +485,7 @@ impl Args {
     fn parse() -> Result<Option<Self>, String> {
         let mut args = Self {
             host: "127.0.0.1".to_owned(),
-            port: 8081,
+            port: 8080,
             data: PathBuf::from("data"),
             fallback: None,
             ui: Path::new(env!("CARGO_MANIFEST_DIR")).join("dashboard_ui"),
@@ -496,7 +496,7 @@ impl Args {
             if matches!(option.as_str(), "-h" | "--help") {
                 println!("Usage: tsdb_server [--host HOST] [--port PORT] [--data-dir DIR] [--data-dir2 DIR] [--ui-dir DIR] [--mem-limit MB]");
                 println!(
-                    "Defaults: host 127.0.0.1, port 8081, data directory data, cache limit 256 MB"
+                    "Defaults: host 127.0.0.1, port 8080, data directory data, cache limit 256 MB"
                 );
                 return Ok(None);
             }
