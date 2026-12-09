@@ -7,7 +7,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tsdb_collector import (
-    _downsample_file,
     TimeSeriesDbAppender,
     compress_timeseries_db_file,
     create_timeseries_db_writer,
@@ -18,7 +17,6 @@ from tsdb_collector import (
 )
 from tsdb import get_cached_tsdb_file, write_downsampled_timeseries_db, stat_timeseries_db, write_series_array_timeseries_db
 from tsdb_extract_from_influxdb import _parse_config as parse_influx_extract_config
-from tsdb_server import _get_or_build_downsampled_day_points, get_virtual_series_points, save_virtual_series_config, VirtualSeriesDef
 
 
 def test_roundtrip_double_and_string_values(tmp_path):
@@ -131,121 +129,6 @@ def test_series_array_roundtrip(tmp_path):
     assert db.get_series_values("pv.temp") == [
         (day_start_ms + 2500, {"min": 30.0, "avg": 31.0, "max": 32.0}),
     ]
-
-
-def test_current_day_downsampling_updates_incrementally_for_completed_buckets(tmp_path):
-    day = datetime.datetime.now(datetime.timezone.utc).date()
-    day_start_ms = int(datetime.datetime(day.year, day.month, day.day, tzinfo=datetime.timezone.utc).timestamp() * 1000)
-    path = tmp_path / f"data_{day.isoformat()}.tsdb"
-
-    writer = create_timeseries_db_writer(str(path))
-    writer.addValue("pv.power", 10.0, timestamp_ms=day_start_ms + 1000)
-    writer.addValue("pv.power", 12.0, timestamp_ms=day_start_ms + 2000)
-    writer.addValue("pv.power", 14.0, timestamp_ms=day_start_ms + 4000)
-    writer.close()
-
-    files, points = _get_or_build_downsampled_day_points(str(tmp_path), day, 5000, "pv.power", day_start_ms, day_start_ms + 10000)
-    assert files == [path.name]
-    assert points == []
-
-    appender = TimeSeriesDbAppender(str(path))
-    appender.append_events([(day_start_ms + 6000, "pv.power", 20.0)])
-
-    files, points = _get_or_build_downsampled_day_points(str(tmp_path), day, 5000, "pv.power", day_start_ms, day_start_ms + 10000)
-    assert files == [path.name]
-    assert len(points) == 1
-    assert points[0]["timestamp"] == day_start_ms + 2500
-    assert points[0]["start"] == day_start_ms
-    assert points[0]["end"] == day_start_ms + 4999
-    assert points[0]["count"] == 3
-    assert points[0]["min"] == pytest.approx(10.0)
-    assert points[0]["avg"] == pytest.approx(12.0)
-    assert points[0]["max"] == pytest.approx(14.0)
-
-
-def test_server_past_day_downsampling_builds_all_dsda_variants(tmp_path):
-    day = datetime.date(2026, 2, 20)
-    day_start_ms = int(datetime.datetime(day.year, day.month, day.day, tzinfo=datetime.timezone.utc).timestamp() * 1000)
-    path = tmp_path / f"data_{day.isoformat()}.tsdb"
-
-    writer = create_timeseries_db_writer(str(path))
-    writer.addValue("pv.power", 10.0, timestamp_ms=day_start_ms + 1000)
-    writer.addValue("pv.power", 12.0, timestamp_ms=day_start_ms + 2000)
-    writer.addValue("pv.power", 20.0, timestamp_ms=day_start_ms + 6000)
-    writer.close()
-    _downsample_file(str(path))
-
-    files, points = _get_or_build_downsampled_day_points(str(tmp_path), day, 5000, "pv.power", day_start_ms, day_start_ms + 10000)
-    assert files == [f"dsda_{day.isoformat()}.5s.tsdb"]
-    assert points
-    for label in ("1s", "5s", "15s", "1m", "5m", "15m", "1h"):
-        assert (tmp_path / f"dsda_{day.isoformat()}.{label}.tsdb").exists()
-
-
-def test_virtual_series_uses_bucketed_source_data(tmp_path):
-    day = datetime.date(2026, 2, 20)
-    day_start_ms = int(datetime.datetime(day.year, day.month, day.day, tzinfo=datetime.timezone.utc).timestamp() * 1000)
-    path = tmp_path / f"data_{day.isoformat()}.tsdb"
-
-    writer = create_timeseries_db_writer(str(path))
-    writer.addValue("a", 10.0, timestamp_ms=day_start_ms + 1000)
-    writer.addValue("a", 20.0, timestamp_ms=day_start_ms + 3000)
-    writer.addValue("a", 30.0, timestamp_ms=day_start_ms + 6000)
-    writer.addValue("a", 40.0, timestamp_ms=day_start_ms + 8000)
-    writer.addValue("b", 1.0, timestamp_ms=day_start_ms + 1200)
-    writer.addValue("b", 2.0, timestamp_ms=day_start_ms + 3200)
-    writer.addValue("b", 3.0, timestamp_ms=day_start_ms + 6200)
-    writer.addValue("b", 4.0, timestamp_ms=day_start_ms + 8200)
-    writer.close()
-    _downsample_file(str(path))
-
-    save_virtual_series_config(str(tmp_path), [VirtualSeriesDef(name="sum", left="a", op="+", right="b")], [], 10000)
-    result = get_virtual_series_points(str(tmp_path), "sum", day_start_ms, day_start_ms + 9999, 5000)
-    assert result is not None
-    points, decimal_places, files = result
-    assert decimal_places == 0
-    assert files == [f"dsda_{day.isoformat()}.5s.tsdb"]
-    assert len(points) == 2
-    assert points[0]["timestamp"] == day_start_ms + 2500
-    assert points[0]["min"] == pytest.approx(11.0)
-    assert points[0]["avg"] == pytest.approx(17.0)
-    assert points[0]["max"] == pytest.approx(22.0)
-    assert points[1]["timestamp"] == day_start_ms + 7500
-    assert points[1]["min"] == pytest.approx(33.0)
-    assert points[1]["avg"] == pytest.approx(39.0)
-    assert points[1]["max"] == pytest.approx(44.0)
-
-
-def test_virtual_yesterday_uses_bucketed_source_data(tmp_path):
-    day1 = datetime.date(2026, 2, 20)
-    day2 = datetime.date(2026, 2, 21)
-    start1 = int(datetime.datetime(day1.year, day1.month, day1.day, tzinfo=datetime.timezone.utc).timestamp() * 1000)
-    start2 = int(datetime.datetime(day2.year, day2.month, day2.day, tzinfo=datetime.timezone.utc).timestamp() * 1000)
-    path1 = tmp_path / f"data_{day1.isoformat()}.tsdb"
-    path2 = tmp_path / f"data_{day2.isoformat()}.tsdb"
-
-    writer1 = create_timeseries_db_writer(str(path1))
-    writer1.addValue("yieldtotal", 100.0, timestamp_ms=start1 + 1000)
-    writer1.addValue("yieldtotal", 110.0, timestamp_ms=start1 + 3000)
-    writer1.close()
-    _downsample_file(str(path1))
-
-    writer2 = create_timeseries_db_writer(str(path2))
-    writer2.addValue("yieldtotal", 125.0, timestamp_ms=start2 + 1000)
-    writer2.addValue("yieldtotal", 135.0, timestamp_ms=start2 + 3000)
-    writer2.close()
-    _downsample_file(str(path2))
-
-    save_virtual_series_config(str(tmp_path), [VirtualSeriesDef(name="yday", left="yieldtotal", op="yesterday", right="")], [], 10000)
-    result = get_virtual_series_points(str(tmp_path), "yday", start2, start2 + 4999, 5000)
-    assert result is not None
-    points, _decimal_places, files = result
-    assert files == [f"dsda_{day1.isoformat()}.5s.tsdb", f"dsda_{day2.isoformat()}.5s.tsdb"]
-    assert len(points) == 1
-    assert points[0]["timestamp"] == start2 + 2500
-    assert points[0]["avg"] == pytest.approx(25.0)
-    assert points[0]["min"] == pytest.approx(25.0)
-    assert points[0]["max"] == pytest.approx(25.0)
 
 
 def _extract_channel_format_ids(path):
@@ -549,7 +432,7 @@ def test_cli_collect_requires_subscription(tmp_path):
     )
     assert result.returncode == 2
     assert result.stderr == ""
-    assert "--collect requires at least one topic via --topics or config" in result.stdout
+    assert "--collect requires at least one topic via --topics/--mqttlog-topics or config" in result.stdout
 
 
 def test_influx_extract_config_loads_with_python310_toml_fallback(tmp_path):

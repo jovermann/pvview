@@ -10,10 +10,10 @@ tsdb_server:
 	mv -f -- "$$temp" ./tsdb_server
 
 test:
-	uv run --group dev pytest -q Test
+	uv run --group dev pytest -q tests
 
 PYLINT_OPTS = -d C0301,R0914,R0915,
 
 lint:
 	uv run --group dev pylint $(PYLINT_OPTS) tsdb.py
-#	uv run --group dev pylint --disable=line-too-long *.py Test/*.py
+#	uv run --group dev pylint --disable=line-too-long *.py tests/*.py

@@ -1,0 +1,306 @@
+//! HTTP integration tests for the shipped binary and TSDB reader.
+
+use chrono::Utc;
+use serde_json::{json, Value};
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const HEADER: &[u8] = b"TSDB\0\0\0\0\x01\0\0\0";
+const FEB_20: i64 = 1_771_545_600_000;
+const DAY: i64 = 86_400_000;
+const TIMEOUT: Duration = Duration::from_secs(5);
+static FIXTURE_ID: AtomicUsize = AtomicUsize::new(0);
+
+/// Isolated server process with its own writable copy of the `example_data` layout.
+struct Server {
+    /// Temporary working directory containing the primary and archive fixtures.
+    root: PathBuf,
+    /// Server process, stopped before its working directory is removed.
+    child: Child,
+    /// Loopback address chosen by the OS.
+    address: SocketAddr,
+}
+
+impl Server {
+    /// Starts the compiled server on a free port and returns once its listener is bound.
+    fn start() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let id = FIXTURE_ID.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "pvview-server-test-{}-{nonce}-{id}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).expect("create isolated test directory");
+        fs::create_dir(root.join("example_data")).unwrap();
+        fs::create_dir(root.join("archive")).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tsdb_server"))
+            .args([
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "0",
+                "--data-dir",
+                "example_data",
+                "--data-dir2",
+                "archive",
+                "--mem-limit",
+                "1",
+            ])
+            .env("TZ", "UTC")
+            .current_dir(&root)
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start the TSDB server");
+        let stderr = child.stderr.take().unwrap();
+        let mut server = Self {
+            root,
+            child,
+            address: "127.0.0.1:0".parse().unwrap(),
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let announcement = BufReader::new(stderr).lines().next().transpose();
+            let _ = sender.send(announcement);
+        });
+        let announcement = receiver
+            .recv_timeout(TIMEOUT)
+            .expect("server startup timed out")
+            .unwrap()
+            .expect("server exited before announcing its address");
+        server.address = announcement
+            .strip_prefix("TSDB server listening on http://")
+            .and_then(|line| line.split_whitespace().next())
+            .and_then(|address| address.parse().ok())
+            .unwrap_or_else(|| panic!("unexpected startup output: {announcement}"));
+        server
+    }
+
+    /// Sends HTTP `method` to `path` with an optional JSON `body` and returns status and JSON.
+    fn request(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let mut socket = TcpStream::connect_timeout(&self.address, TIMEOUT).unwrap();
+        socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+        socket.set_write_timeout(Some(TIMEOUT)).unwrap();
+        let body = body.map_or_else(Vec::new, |value| serde_json::to_vec(&value).unwrap());
+        write!(
+            socket,
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            self.address, body.len()
+        ).unwrap();
+        socket.write_all(&body).unwrap();
+        let mut response = Vec::new();
+        socket.read_to_end(&mut response).unwrap();
+        let boundary = response
+            .windows(4)
+            .position(|bytes| bytes == b"\r\n\r\n")
+            .unwrap();
+        let headers = std::str::from_utf8(&response[..boundary]).unwrap();
+        let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
+        let json = serde_json::from_slice(&response[boundary + 4..]).unwrap();
+        (status, json)
+    }
+
+    /// Reads `path` and returns its successful JSON response.
+    fn get(&self, path: &str) -> Value {
+        let (status, response) = self.request("GET", path, None);
+        assert_eq!(status, 200, "{path}: {response}");
+        response
+    }
+
+    /// Queries `series` from `day` through `day + span` in milliseconds at `granularity`.
+    fn events(&self, series: &str, day: i64, span: i64, granularity: &str) -> Value {
+        self.get(&format!(
+            "/events?series={series}&start={day}&end={}&minPoints=1&granularity={granularity}",
+            day + span
+        ))
+    }
+}
+
+impl Drop for Server {
+    /// Stops the isolated process and removes its generated test files.
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Encodes unsigned LEB128 `value` into `bytes` for compact fixture records.
+fn uleb(bytes: &mut Vec<u8>, mut value: u64) {
+    while value >= 128 {
+        bytes.push((value as u8 & 0x7f) | 0x80);
+        value >>= 7;
+    }
+    bytes.push(value as u8);
+}
+
+/// Encodes signed `value` as ZigZag LEB128 into `bytes`.
+fn zigzag(bytes: &mut Vec<u8>, value: i64) {
+    uleb(bytes, ((value << 1) ^ (value >> 63)) as u64);
+}
+
+/// Writes compact arrays to `path` with one or three `elements` per slot of `width`
+/// milliseconds. Each entry in `series` gives a name and a flattened list of values.
+fn compact(path: &Path, width: u64, elements: usize, series: &[(&str, &[i64])]) {
+    let mut file = HEADER.to_vec();
+    for (name, values) in series {
+        let slots = values.len() / elements;
+        let mut record = vec![0, name.len().try_into().unwrap()];
+        record.extend_from_slice(name.as_bytes());
+        uleb(&mut record, slots.try_into().unwrap());
+        uleb(&mut record, width);
+        record.extend([0, 0, elements.try_into().unwrap()]);
+        zigzag(&mut record, -63);
+        zigzag(&mut record, slots.try_into().unwrap());
+        let mut previous = 0;
+        for &value in *values {
+            let delta = value - previous;
+            assert!(delta != -64 && delta != -63);
+            zigzag(&mut record, delta);
+            previous = value;
+        }
+        let size = record.len() + 2;
+        assert!(size < 128, "fixture record size must fit in one byte");
+        file.extend([0xf8, size as u8]);
+        file.extend(record);
+    }
+    fs::write(path, file).unwrap();
+}
+
+/// Adds a raw channel-zero double `value` at UTC millisecond `timestamp` to `bytes`.
+fn raw_event(bytes: &mut Vec<u8>, timestamp: i64, value: f64) {
+    bytes.push(0xf0);
+    bytes.extend(timestamp.to_le_bytes());
+    bytes.push(0);
+    bytes.extend(value.to_le_bytes());
+}
+
+/// Checks that an append closes the previous bucket and retains its exact summary.
+#[test]
+fn live_bucket_closes_after_append() {
+    let server = Server::start();
+    let date = Utc::now().date_naive();
+    let day = date
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis();
+    let name = format!("data_{date}.tsdb");
+    let path = server.root.join("example_data").join(&name);
+    let mut bytes = HEADER.to_vec();
+    bytes.extend([0xf5, 0, 1, 5]);
+    bytes.extend(b"power");
+    for (offset, value) in [(1000, 10.0), (2000, 12.0), (4000, 14.0)] {
+        raw_event(&mut bytes, day + offset, value);
+    }
+    fs::write(&path, bytes).unwrap();
+
+    let open = server.events("power", day, 10_000, "5s");
+    assert_eq!(open["files"], json!([name]));
+    assert_eq!(open["points"], json!([]));
+    let mut append = Vec::new();
+    raw_event(&mut append, day + 6000, 20.0);
+    OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_all(&append)
+        .unwrap();
+
+    let closed = server.events("power", day, 10_000, "5s");
+    assert_eq!(
+        closed["points"],
+        json!([{
+            "timestamp": day + 2500, "start": day, "end": day + 4999,
+            "min": 10.0, "avg": 12.0, "max": 14.0, "count": 3
+        }])
+    );
+}
+
+/// Checks archive lookup, one-second raw fallback, and cached summaries from a chart request.
+#[test]
+fn archive_only_day_supplies_events_and_stats() {
+    let server = Server::start();
+    let name = "dsda_2026-02-20.1s.tsdb";
+    compact(
+        &server.root.join("archive").join(name),
+        1000,
+        1,
+        &[("power", &[10, 12])],
+    );
+    let response = server.events("power", FEB_20, 2000, "raw");
+    assert_eq!(response["files"], json!([name]));
+    assert_eq!(response["granularityMs"], 1000);
+    assert_eq!(
+        response["points"],
+        json!([
+            {"timestamp": FEB_20 + 500, "value": 10.0},
+            {"timestamp": FEB_20 + 1500, "value": 12.0}
+        ])
+    );
+    let stats = server.get(&format!(
+        "/stats?series=power&start={FEB_20}&end={}",
+        FEB_20 + 2000
+    ));
+    assert_eq!(
+        stats["stats"],
+        json!([{"series": "power", "currentValue": 12.0, "maxValue": 12.0, "decimalPlaces": 3}])
+    );
+}
+
+/// Checks virtual arithmetic against bucketed operands and the prior day's counter baseline.
+#[test]
+fn virtual_series_reads_bucketed_operands_and_previous_day() {
+    let server = Server::start();
+    let previous = "dsda_2026-02-20.5s.tsdb";
+    let current = "dsda_2026-02-21.5s.tsdb";
+    for (name, total) in [(previous, 100), (current, 125)] {
+        compact(
+            &server.root.join("archive").join(name),
+            5000,
+            3,
+            &[
+                ("left", &[10, 15, 20, 30, 35, 40]),
+                ("right", &[1, 2, 3, 4, 5, 6]),
+                ("total", &[total, total + 5, total + 10]),
+            ],
+        );
+    }
+    let (status, _) = server.request(
+        "PUT",
+        "/virtual-series",
+        Some(json!({
+            "alignWindowMs": 1000, "unitOverrides": [],
+            "virtualSeries": [
+                {"name": "sum", "left": "left", "op": "+", "right": "right"},
+                {"name": "yday", "left": "total", "op": "yesterday"}
+            ]
+        })),
+    );
+    assert_eq!(status, 200);
+
+    let day = FEB_20 + DAY;
+    let sum = server.events("sum", day, 9_999, "5s");
+    assert_eq!(sum["files"], json!([current]));
+    assert_eq!(
+        sum["points"],
+        json!([
+            {"timestamp": day + 2500, "start": day, "end": day + 4999, "min": 11.0, "avg": 17.0, "max": 23.0, "count": 1},
+            {"timestamp": day + 7500, "start": day + 5000, "end": day + 9999, "min": 34.0, "avg": 40.0, "max": 46.0, "count": 1}
+        ])
+    );
+    let yesterday = server.events("yday", day, 4999, "5s");
+    assert_eq!(yesterday["files"], json!([previous, current]));
+    assert_eq!(
+        yesterday["points"],
+        json!([{"timestamp": day + 2500, "start": day, "end": day + 4999,
+            "min": 25.0, "avg": 25.0, "max": 25.0, "count": 1}])
+    );
+}

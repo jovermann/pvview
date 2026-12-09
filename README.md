@@ -40,7 +40,7 @@ tsdb_extract_from_influxdb.py   InfluxDB-to-TSDB migration tool
 dashboard_ui/                   Browser dashboard served by tsdb_server.py
 tsdb_collector_ui/              Browser config UI served by tsdb_collector.py
 example_configs/                Example collector and InfluxDB configs
-Test/                           Unit tests
+tests/                          Python tests and Rust integration tests
 ```
 
 ## Requirements
@@ -290,6 +290,10 @@ IPv4 interfaces with `--host 0.0.0.0`.
 ```
 
 From another device, open `http://<server-lan-ip>:8080`.
+
+Run the Python tests with `make test` and the Rust tests with `cargo test`.
+Rust unit tests live alongside the code in `src/`. Cargo automatically
+discovers Rust integration tests in `tests/`.
 
 ## `tsdb_extract_from_influxdb.py`
 
