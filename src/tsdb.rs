@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{self, ErrorKind};
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// On-disk TSDB magic followed by little-endian format version 1.
 const HEADER: &[u8] = b"TSDB\0\0\0\0\x01\0\0\0";
@@ -174,6 +174,8 @@ pub struct CompactFile {
     bytes: Vec<u8>,
     /// Record index keyed by stored channel name.
     series: HashMap<String, CompactSeries>,
+    /// Timestamp offsets of the first and last non-void values, computed on demand.
+    coverage: OnceLock<Option<(i64, i64)>>,
 }
 
 /// Creates an invalid-data error describing malformed TSDB data with `message`.
@@ -521,7 +523,11 @@ impl Tsdb {
             .ok_or_else(|| invalid("invalid TSDB header"))?;
         if matches!(records.first(), Some(0xf8 | 0xf9)) {
             let series = index_compact(&bytes)?;
-            Ok(Self::Compact(CompactFile { bytes, series }))
+            Ok(Self::Compact(CompactFile {
+                bytes,
+                series,
+                coverage: OnceLock::new(),
+            }))
         } else {
             let mut file = RawFile::new();
             file.read(records)?;
@@ -537,6 +543,28 @@ impl Tsdb {
                 file.bytes.capacity()
                     + file.series.capacity() * 160
                     + file.series.keys().map(String::capacity).sum::<usize>()
+            }
+        }
+    }
+
+    /// Returns the oldest and newest actual sample, using UTC midnight `day` for compact files.
+    /// Empty files and undated compact files have no reported data bounds.
+    pub fn data_bounds(&self, day: Option<i64>) -> Option<(i64, i64)> {
+        match self {
+            Self::Raw(file) => file
+                .series
+                .iter()
+                .filter_map(|series| {
+                    Some((
+                        series.events.first()?.timestamp,
+                        series.events.last()?.timestamp,
+                    ))
+                })
+                .reduce(merge_bounds),
+            Self::Compact(file) => {
+                let day = day?;
+                let (first, last) = (*file.coverage.get_or_init(|| file.sample_offsets()))?;
+                Some((day.checked_add(first)?, day.checked_add(last)?))
             }
         }
     }
@@ -645,7 +673,79 @@ fn array_has_values(bytes: &[u8], elements: usize) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Finds the first and last occupied slot within `slots` in compact chunk `bytes`.
+/// Literal slots contain `elements` tokens. Repeated chunks share one token.
+fn occupied_slots(bytes: &[u8], slots: usize, elements: usize) -> io::Result<Option<(i64, i64)>> {
+    let mut reader = Reader::new(bytes);
+    let mut next = 0usize;
+    let mut bounds = None;
+    while !reader.rest().is_empty() {
+        let count = reader.zigzag()?;
+        if (-2..=0).contains(&count) {
+            return Err(invalid("invalid array chunk size"));
+        }
+        let count_abs =
+            usize::try_from(count.unsigned_abs()).map_err(|_| invalid("chunk out of range"))?;
+        let end = next
+            .checked_add(count_abs)
+            .filter(|end| *end <= slots)
+            .ok_or_else(|| invalid("too many array time slots"))?;
+        let mut include = |first: usize, last: usize| {
+            let range = (first as i64, last as i64);
+            bounds = Some(bounds.map_or(range, |previous| merge_bounds(previous, range)));
+        };
+        if count < 0 {
+            if reader.zigzag()? != -64 {
+                include(next, end - 1);
+            }
+        } else {
+            for index in next..end {
+                let mut occupied = false;
+                for _ in 0..elements {
+                    occupied |= reader.zigzag()? != -64;
+                }
+                if occupied {
+                    include(index, index);
+                }
+            }
+        }
+        next = end;
+    }
+    Ok(bounds)
+}
+
+/// Merges two inclusive time ranges.
+fn merge_bounds(left: (i64, i64), right: (i64, i64)) -> (i64, i64) {
+    (left.0.min(right.0), left.1.max(right.1))
+}
+
 impl CompactFile {
+    /// Locates non-void time slots without reconstructing the delta-encoded values.
+    fn sample_offsets(&self) -> Option<(i64, i64)> {
+        self.series
+            .values()
+            .filter_map(|series| match series {
+                CompactSeries::Text(_) => Some((0, 0)),
+                CompactSeries::Numeric {
+                    slots,
+                    width,
+                    offset,
+                    elements,
+                    chunks,
+                    ..
+                } => {
+                    let (first, last) =
+                        occupied_slots(&self.bytes[chunks.clone()], *slots, *elements).ok()??;
+                    let center = offset.checked_add(width / 2)?;
+                    Some((
+                        first.checked_mul(*width)?.checked_add(center)?,
+                        last.checked_mul(*width)?.checked_add(center)?,
+                    ))
+                }
+            })
+            .reduce(merge_bounds)
+    }
+
     /// Decodes channel `name` from a compact file. Anchors timestamps at UTC midnight `day` and
     /// emits points within inclusive millisecond bounds `start` and `end`. Returns a decoding
     /// error for malformed data encountered in the scan.
@@ -785,7 +885,20 @@ fn add_delta(previous: i128, delta: i128, count: usize) -> io::Result<i128> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Point, Scalar, Tsdb, HEADER};
+    use super::{occupied_slots, Point, Scalar, Tsdb, HEADER};
+
+    /// Void runs at either end do not contribute to a compact file's data age.
+    #[test]
+    fn coverage_skips_void_slots() {
+        let chunks = [
+            5, 127, // Three repeated void slots.
+            6, 127, 0, 127, // Three literal slots with only the middle one occupied.
+            5, 2, // Three repeated numeric slots.
+            5, 127, // Three repeated void slots.
+        ];
+        assert_eq!(occupied_slots(&chunks, 12, 1).unwrap(), Some((4, 8)));
+        assert_eq!(occupied_slots(&[5, 127], 3, 1).unwrap(), None);
+    }
 
     /// Checks that a partial raw value is replayed from its record boundary and signed 24-bit
     /// values decode correctly.

@@ -291,6 +291,10 @@ IPv4 interfaces with `--host 0.0.0.0`.
 
 From another device, open `http://<server-lan-ip>:8080`.
 
+Choose **Add window → Cache stats** to see cache usage, hit rates, sample
+ages, and the time since entries were filled at each resolution.
+**Clear cache** in the window title clears both server caches and refreshes the table.
+
 Run the Python tests with `make test` and the Rust tests with `cargo test`.
 Rust unit tests live alongside the code in `src/`. Cargo automatically
 discovers Rust integration tests in `tests/`.

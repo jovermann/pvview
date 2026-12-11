@@ -304,3 +304,90 @@ fn virtual_series_reads_bucketed_operands_and_previous_day() {
             "min": 25.0, "avg": 25.0, "max": 25.0, "count": 1}])
     );
 }
+
+/// Checks resolution-specific telemetry and that a clear returns an empty snapshot
+/// without requiring any follow-up chart requests.
+#[test]
+fn cache_stats_reports_coverage_activity_and_clear() {
+    let server = Server::start();
+    let archive = server.root.join("archive");
+    compact(
+        &archive.join("dsda_2026-02-20.1s.tsdb"),
+        1000,
+        1,
+        &[("power", &[10, 12])],
+    );
+    compact(
+        &archive.join("dsda_2026-02-20.5s.tsdb"),
+        5000,
+        3,
+        &[("power", &[10, 11, 12])],
+    );
+
+    let initial = server.get("/cache-stats");
+    assert_eq!(initial["budgetBytes"], 1024 * 1024);
+    assert_eq!(initial["usedBytes"], 0);
+    server.events("power", FEB_20, 2000, "1s");
+    let first_load = server.get("/cache-stats");
+    let first_file = &first_load["classes"][1];
+    assert_eq!(first_file["class"], "1s");
+    let filled_at = first_file["oldestFilledAtMs"].as_i64().unwrap();
+    assert!(filled_at > FEB_20 + 1500);
+    assert!(filled_at <= first_load["sampledAtMs"].as_i64().unwrap());
+    server.events("power", FEB_20, 2000, "1s");
+    server.events("power", FEB_20, 4999, "5s");
+    server.get(&format!(
+        "/stats?series=power&start={FEB_20}&end={}",
+        FEB_20 + 4999
+    ));
+
+    let populated = server.get("/cache-stats");
+    let classes = populated["classes"].as_array().unwrap();
+    let row = |class: &str| classes.iter().find(|row| row["class"] == class).unwrap();
+    assert_eq!(row("1s")["entries"], 1);
+    assert_eq!(row("1s")["oldestTimestampMs"], FEB_20 + 500);
+    assert_eq!(row("1s")["newestTimestampMs"], FEB_20 + 1500);
+    assert_eq!(row("1s")["oldestFilledAtMs"], filled_at);
+    assert_eq!(row("1s")["newestFilledAtMs"], filled_at);
+    assert_eq!(row("1s")["hits"], 1);
+    assert_eq!(row("1s")["misses"], 1);
+    assert_eq!(row("5s")["entries"], 1);
+    assert_eq!(row("5s")["newestTimestampMs"], FEB_20 + 2500);
+    assert_eq!(row("15s")["entries"], 0);
+    assert_eq!(populated["summaries"]["entries"], 1);
+    assert_eq!(populated["summaries"]["oldestTimestampMs"], FEB_20 + 2500);
+    assert_eq!(populated["summaries"]["hits"], 1);
+    assert_eq!(populated["oldestFilledAtMs"], filled_at);
+    let newest_fill = populated["newestFilledAtMs"].as_i64().unwrap();
+    assert!(newest_fill >= filled_at);
+    assert!(newest_fill <= populated["sampledAtMs"].as_i64().unwrap());
+    assert_eq!(populated["summaries"]["newestFilledAtMs"], newest_fill);
+    assert_eq!(populated["entries"], 3);
+    let charged = row("1s")["usedBytes"].as_u64().unwrap()
+        + row("5s")["usedBytes"].as_u64().unwrap()
+        + populated["summaries"]["usedBytes"].as_u64().unwrap();
+    assert!(charged > 0);
+    assert_eq!(populated["usedBytes"], charged);
+
+    let (status, cleared) = server.request("DELETE", "/cache-stats", None);
+    assert_eq!(status, 200);
+    for snapshot in [cleared, server.get("/cache-stats")] {
+        assert_eq!(snapshot["usedBytes"], 0);
+        assert_eq!(snapshot["entries"], 0);
+        assert_eq!(snapshot["activity"]["hits"], 0);
+        assert_eq!(snapshot["activity"]["misses"], 0);
+        assert_eq!(snapshot["budgetBytes"], initial["budgetBytes"]);
+        assert!(snapshot["oldestFilledAtMs"].is_null());
+        assert!(snapshot["newestFilledAtMs"].is_null());
+        assert!(snapshot["summaries"]["newestTimestampMs"].is_null());
+        assert!(snapshot["summaries"]["oldestFilledAtMs"].is_null());
+        assert!(snapshot["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["entries"] == 0
+                && row["oldestTimestampMs"].is_null()
+                && row["oldestFilledAtMs"].is_null()
+                && row["newestFilledAtMs"].is_null()));
+    }
+}

@@ -1,6 +1,6 @@
 //! TSDB file lookup, shared snapshots, and incremental loading of live files.
 
-use crate::cache::Cache;
+use crate::cache::{Cache, CacheRow};
 use crate::tsdb::Tsdb;
 use crate::{ApiError, ApiResult};
 use std::cell::RefCell;
@@ -40,6 +40,28 @@ pub fn basename(path: &Path) -> String {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned()
+}
+
+/// Infers a retained file's resolution class from its filename suffix.
+fn file_class(path: &Path) -> &'static str {
+    let filename = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let suffix = filename
+        .strip_suffix(".tsdb")
+        .and_then(|name| name.rsplit_once('.'));
+    LEVELS
+        .iter()
+        .find(|(_, label)| suffix.is_some_and(|(_, ext)| *label == ext))
+        .map_or("raw", |(_, label)| *label)
+}
+
+/// Returns UTC midnight from a dated TSDB path, when present.
+fn file_day(path: &Path) -> Option<i64> {
+    let (_, date) = path.file_name()?.to_str()?.split_once('_')?;
+    let date = chrono::NaiveDate::parse_from_str(date.get(..10)?, "%Y-%m-%d").ok()?;
+    Some(date.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis())
 }
 
 /// Distinguishes the collector and exploratory MQTT filename families.
@@ -232,14 +254,15 @@ impl Storage {
         let version = FileVersion::from(&fs::metadata(path)?);
         // The path lock serializes loads for this shard. Release the
         // cache lock before doing I/O or decoding.
-        let cached = {
+        let class = file_class(path);
+        let (cached, generation) = {
             let mut cache = self.cache.lock().unwrap();
-            if let Some((cached_version, file)) = cache.get(path) {
-                if *cached_version == version {
-                    return Ok(Arc::clone(file));
-                }
+            if let Some((_, file)) = cache.get(path, class, |(cached_version, _)| {
+                *cached_version == version
+            }) {
+                return Ok(Arc::clone(file));
             }
-            cache.remove(path)
+            (cache.remove(path), cache.generation())
         };
         let mut handle = File::open(path)?;
         let version = FileVersion::from(&handle.metadata()?);
@@ -276,11 +299,45 @@ impl Storage {
         let size = file
             .memory()
             .saturating_add(384 + 2 * path.as_os_str().len());
-        self.cache
-            .lock()
-            .unwrap()
-            .put(path.clone(), (version, Arc::clone(&file)), size);
+        let mut cache = self.cache.lock().unwrap();
+        if cache.generation() == generation {
+            cache.put(path.clone(), (version, Arc::clone(&file)), size, class);
+        }
         Ok(file)
+    }
+
+    /// Reports file cache occupancy and activity by resolution. A clear also resets counters
+    /// and prevents older reads from putting files back. Date scans run outside the cache lock.
+    pub fn cache_stats(&self, clear: bool) -> (usize, Vec<(&'static str, CacheRow)>) {
+        let (limit, mut rows, files) = {
+            let mut cache = self.cache.lock().unwrap();
+            if clear {
+                cache.clear(true);
+            }
+            let rows = std::iter::once("raw")
+                .chain(LEVELS.map(|(_, label)| label))
+                .map(|class| {
+                    (
+                        class,
+                        CacheRow {
+                            activity: cache.activity(class),
+                            ..CacheRow::default()
+                        },
+                    )
+                })
+                .collect::<Vec<_>>();
+            let files = cache
+                .entries()
+                .map(|(path, (_, file), info)| (path.clone(), Arc::clone(file), info))
+                .collect::<Vec<_>>();
+            (cache.limit(), rows, files)
+        };
+        for (path, file, info) in files {
+            if let Some((_, row)) = rows.iter_mut().find(|(label, _)| *label == info.class) {
+                row.include(info, file.data_bounds(file_day(&path)));
+            }
+        }
+        (limit, rows)
     }
 
     /// Returns candidate paths for `family` across inclusive Unix millisecond bounds `start` and

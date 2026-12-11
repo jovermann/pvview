@@ -16,6 +16,9 @@
   }, document.getElementById('dashboard'));
 
   const charts = new Map();
+  let cacheStatsTimer = null;
+  let cacheStatsRequest = null;
+  let cacheStatsClearing = false;
   let chartCounter = 0;
   let activeChartId = null;
 
@@ -993,6 +996,7 @@
     const solarNoonResults = await Promise.allSettled(solarNoonPanelIds.map((id) => refreshSolarNoon(id)));
     const statResults = await Promise.allSettled(statPanelIds.map((id) => refreshStat(id)));
     const mqttTableResults = await Promise.allSettled(mqttTablePanelIds.map((id) => refreshMqttExplorerTable(id)));
+    await refreshCacheStats();
     const results = [...chartResults, ...durationResults, ...barResults, ...heatmapResults, ...solarNoonResults, ...statResults, ...mqttTableResults];
     const failed = results.filter((r) => r.status === 'rejected').length;
     const allIds = [...ids, ...durationPanelIds, ...barPanelIds, ...heatmapPanelIds, ...solarNoonPanelIds, ...statPanelIds, ...mqttTablePanelIds];
@@ -1949,6 +1953,163 @@
     return id;
   }
 
+  function createCacheStatsPanel(options = {}) {
+    const id = String(++chartCounter);
+    const widgetEl = document.createElement('div');
+    widgetEl.innerHTML = '<div class="grid-stack-item-content"></div>';
+    const node = grid.addWidget(widgetEl, {
+      x: Number.isFinite(options.x) ? options.x : undefined,
+      y: Number.isFinite(options.y) ? options.y : undefined,
+      w: options.w || 10,
+      h: options.h || 4,
+    });
+    const panel = document.createElement('div');
+    panel.className = 'panel';
+    panel.innerHTML = `
+      <div class="panel-header">
+        <div class="panel-title-wrap">
+          <div class="panel-title" id="title-${id}">Cache stats</div>
+          <div class="panel-title-meta" id="titlemeta-${id}">Loading…</div>
+        </div>
+        <div class="panel-actions">
+          <button class="icon-btn cache-stats-clear" data-action="cache-stats-clear" ${cacheStatsClearing ? 'disabled' : ''}>Clear cache</button>
+          <button class="icon-btn danger" data-action="remove-panel" data-id="${id}">Remove</button>
+        </div>
+      </div>
+      <div class="cache-stats-view" role="region" aria-label="Cache statistics" tabindex="0">
+        <div class="cache-stats-status" role="status" hidden></div>
+        <div class="cache-stats-budgets" hidden></div>
+        <table class="cache-stats-table" aria-label="Cache statistics by resolution" hidden>
+          <thead>
+            <tr>
+              <th scope="col">Resolution</th>
+              <th scope="col">Entries</th>
+              <th scope="col">Cached</th>
+              <th scope="col" title="This row's share of all currently cached bytes">% of cached data</th>
+              <th scope="col">Hits</th>
+              <th scope="col">Misses</th>
+              <th scope="col">Hit rate</th>
+              <th scope="col" title="Entries removed to stay within the budget">Evictions</th>
+              <th scope="col" title="Entries skipped because they exceeded the budget">Skipped</th>
+              <th scope="col">Oldest data</th>
+              <th scope="col">Newest data</th>
+              <th scope="col" title="When the oldest resident entry entered the cache">Oldest fill</th>
+              <th scope="col" title="When the newest resident entry entered the cache">Newest fill</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    `;
+    node.querySelector('.grid-stack-item-content').appendChild(panel);
+    charts.set(id, { id, kind: 'cache-stats', node, panel, titleMeta: 'Loading…' });
+    if (cacheStatsTimer === null) {
+      cacheStatsTimer = setInterval(() => refreshCacheStats(), 5000);
+    }
+    refreshCacheStats();
+    return id;
+  }
+
+  function cacheStatsPanels() {
+    return Array.from(charts.values()).filter((panel) => panel.kind === 'cache-stats');
+  }
+
+  function formatCacheBytes(bytes) {
+    if (!Number.isFinite(bytes)) return '—';
+    const mb = bytes / 1024 ** 2;
+    return `${mb.toFixed(bytes > 0 && mb < 1 ? 4 : 2)} MB`;
+  }
+
+  function formatCachePercent(part, whole) {
+    return whole > 0 ? `${(100 * part / whole).toFixed(1)}%` : '—';
+  }
+
+  function cacheAgeCell(timestamp, sampledAt) {
+    if (!Number.isFinite(timestamp)) return '<td>—</td>';
+    const date = new Date(timestamp);
+    if (!Number.isFinite(date.getTime())) return '<td>—</td>';
+    const age = sampledAt - timestamp;
+    const relative = formatAgeHuman(Math.abs(age));
+    return `<td title="${date.toISOString()}">${relative}${age < 0 ? ' ahead' : ' ago'}</td>`;
+  }
+
+  function renderCacheStats(cfg, stats) {
+    const usage = stats.budgetBytes > 0 ? `${formatCachePercent(stats.usedBytes, stats.budgetBytes)} used` : 'cache disabled';
+    setPanelTitleMeta(cfg.id, `${formatCacheBytes(stats.usedBytes)} / ${formatCacheBytes(stats.budgetBytes)} (${usage})`);
+    const status = cfg.panel.querySelector('.cache-stats-status');
+    status.hidden = true;
+    const budgets = cfg.panel.querySelector('.cache-stats-budgets');
+    budgets.textContent = `File budget ${formatCacheBytes(stats.fileBudgetBytes)} · Summary budget ${formatCacheBytes(stats.summaryBudgetBytes)}`;
+    budgets.hidden = false;
+    const table = cfg.panel.querySelector('.cache-stats-table');
+    table.tBodies[0].innerHTML = [
+      {
+        class: 'Total', entries: stats.entries, usedBytes: stats.usedBytes, ...stats.activity,
+        oldestFilledAtMs: stats.oldestFilledAtMs, newestFilledAtMs: stats.newestFilledAtMs,
+      },
+      ...stats.classes.map((row) => ({ ...row, class: row.class === 'raw' ? 'Raw' : row.class })),
+      {
+        class: 'Summaries',
+        description: 'Cached latest and maximum values for Stat windows, keyed by series and requested time range',
+        ...stats.summaries,
+      },
+    ].map((row) => {
+      const lookups = row.hits + row.misses;
+      return `<tr>
+        <th scope="row"${row.description ? ` title="${htmlEscape(row.description)}"` : ''}>${htmlEscape(row.class)}</th>
+        <td>${Number(row.entries).toLocaleString()}</td>
+        <td>${formatCacheBytes(row.usedBytes)}</td>
+        <td>${formatCachePercent(row.usedBytes, stats.usedBytes)}</td>
+        <td>${Number(row.hits).toLocaleString()}</td>
+        <td>${Number(row.misses).toLocaleString()}</td>
+        <td>${formatCachePercent(row.hits, lookups)}</td>
+        <td>${Number(row.evictions).toLocaleString()}</td>
+        <td>${Number(row.skipped).toLocaleString()}</td>
+        ${cacheAgeCell(row.oldestTimestampMs, stats.sampledAtMs)}
+        ${cacheAgeCell(row.newestTimestampMs, stats.sampledAtMs)}
+        ${cacheAgeCell(row.oldestFilledAtMs, stats.sampledAtMs)}
+        ${cacheAgeCell(row.newestFilledAtMs, stats.sampledAtMs)}
+      </tr>`;
+    }).join('');
+    table.hidden = false;
+  }
+
+  function refreshCacheStats(clear = false) {
+    if (cacheStatsClearing || (!clear && cacheStatsRequest)) return cacheStatsRequest;
+    const panels = cacheStatsPanels();
+    if (!panels.length) return null;
+    cacheStatsClearing = clear;
+    if (clear) {
+      for (const cfg of panels) cfg.panel.querySelector('.cache-stats-clear').disabled = true;
+    }
+    // A clear supersedes any GET already in flight and renders its own empty snapshot.
+    const request = apiJson('/cache-stats', clear ? { method: 'DELETE' } : {})
+      .then((stats) => {
+        if (cacheStatsRequest === request) {
+          for (const cfg of cacheStatsPanels()) renderCacheStats(cfg, stats);
+        }
+      })
+      .catch((err) => {
+        if (cacheStatsRequest !== request) return;
+        for (const cfg of cacheStatsPanels()) {
+          const status = cfg.panel.querySelector('.cache-stats-status');
+          status.textContent = clear ? 'Could not clear the cache.' : 'Cache statistics unavailable.';
+          status.title = String(err);
+          status.hidden = false;
+        }
+      })
+      .finally(() => {
+        if (cacheStatsRequest !== request) return;
+        cacheStatsRequest = null;
+        cacheStatsClearing = false;
+        if (clear) {
+          for (const cfg of cacheStatsPanels()) cfg.panel.querySelector('.cache-stats-clear').disabled = false;
+        }
+      });
+    cacheStatsRequest = request;
+    return request;
+  }
+
   function createStatPanel(id) {
     const wrapper = document.createElement('div');
     wrapper.className = 'panel';
@@ -2211,6 +2372,11 @@
     const titleEl = document.getElementById(`title-${id}`);
     const metaEl = document.getElementById(`titlemeta-${id}`);
     if (!titleEl || !c) return;
+    if (c.kind === 'cache-stats') {
+      titleEl.textContent = 'Cache stats';
+      if (metaEl) metaEl.textContent = c.titleMeta || '';
+      return;
+    }
     if (c.kind === 'console') {
       titleEl.textContent = c.label || 'Console';
       if (metaEl) metaEl.textContent = c.titleMeta || '';
@@ -4686,6 +4852,10 @@
     }
     grid.removeWidget(c.node);
     charts.delete(id);
+    if (c.kind === 'cache-stats' && cacheStatsPanels().length === 0) {
+      clearInterval(cacheStatsTimer);
+      cacheStatsTimer = null;
+    }
   }
 
   function removeChart(id) {
@@ -4751,6 +4921,10 @@
     const chartList = [];
     for (const c of charts.values()) {
       const nodeInfo = c.node && c.node.gridstackNode ? c.node.gridstackNode : {};
+      if (c.kind === 'cache-stats') {
+        chartList.push(serializePanelForDashboard(c));
+        continue;
+      }
       if (c.kind === 'console') {
         chartList.push({
           type: 'console',
@@ -4912,6 +5086,15 @@
     const chartDefs = Array.isArray(dashboard.charts) ? dashboard.charts : [];
     for (const ch of chartDefs) {
       if (!ch || typeof ch !== 'object') continue;
+      if (ch.type === 'cache-stats') {
+        createCacheStatsPanel({
+          x: Number(ch.x),
+          y: Number(ch.y),
+          w: Number(ch.w),
+          h: Number(ch.h),
+        });
+        continue;
+      }
       if (ch.type === 'console') {
         createConsolePanel({
           x: Number(ch.x),
@@ -5543,6 +5726,15 @@
   function serializePanelForDashboard(c) {
     if (!c || typeof c !== 'object') return null;
     const nodeInfo = c.node && c.node.gridstackNode ? c.node.gridstackNode : {};
+    if (c.kind === 'cache-stats') {
+      return {
+        type: 'cache-stats',
+        x: Number(nodeInfo.x || 0),
+        y: Number(nodeInfo.y || 0),
+        w: Number(nodeInfo.w || 10),
+        h: Number(nodeInfo.h || 4),
+      };
+    }
     if (c.kind === 'console') {
       return {
         type: 'console',
@@ -5994,6 +6186,12 @@
       else if (kind === 'mqtttable') addMqttExplorerTable();
       else if (kind === 'solarnoon') addSolarNoon();
       else if (kind === 'console') createConsolePanel();
+      else if (kind === 'cache-stats') createCacheStatsPanel();
+      return;
+    }
+
+    if (target.dataset.action === 'cache-stats-clear') {
+      refreshCacheStats(true);
       return;
     }
 

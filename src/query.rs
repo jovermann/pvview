@@ -1,6 +1,6 @@
 //! Dashboard query parsing, time-series retrieval, downsampling, and stats.
 
-use crate::cache::Cache;
+use crate::cache::{Activity, Cache, CacheRow};
 use crate::config::{self, VirtualConfig};
 use crate::storage::{basename, label, Family, FileView, Storage, DAY, LEVELS};
 use crate::tsdb::{Aggregate, Point, Scalar};
@@ -346,6 +346,10 @@ struct Summary {
     max: f64,
     /// Precision hint returned with the stats item.
     decimals: u8,
+    /// Timestamp of the first data point in the summary.
+    oldest_timestamp_ms: i64,
+    /// Timestamp of the last data point in the summary.
+    newest_timestamp_ms: i64,
 }
 
 impl Summary {
@@ -369,6 +373,8 @@ impl Summary {
         Some(Self {
             start: result.start,
             end: result.end,
+            oldest_timestamp_ms: result.points.first()?.timestamp(),
+            newest_timestamp_ms: result.points.last()?.timestamp(),
             current: current?,
             max,
             decimals: result.decimal_places.filter(|dp| *dp != 0).unwrap_or(3),
@@ -379,6 +385,16 @@ impl Summary {
     fn json(self, name: &str) -> Value {
         json!({"series":name,"currentValue":self.current,"maxValue":self.max,"decimalPlaces":self.decimals})
     }
+}
+
+/// JSON row for one of the shared file cache's resolution classes.
+#[derive(Serialize)]
+struct FileClass {
+    /// Filename resolution, or `raw` for timestamped streams.
+    class: &'static str,
+    /// Occupancy and counters for this resolution.
+    #[serde(flatten)]
+    row: CacheRow,
 }
 
 /// Query service sharing file snapshots and a bounded stats cache.
@@ -402,7 +418,66 @@ impl Queries {
 
     /// Discards stats summaries when virtual-series configuration changes.
     pub fn clear_stats(&self) {
-        self.stats.lock().unwrap().clear();
+        self.stats.lock().unwrap().clear(false);
+    }
+
+    /// Returns a snapshot of both retained caches. An explicit clear resets their entries
+    /// and counters and returns the freshly cleared snapshot.
+    pub fn cache_stats(&self, clear: bool) -> Value {
+        let (summary_budget, summary) = {
+            let mut stats = self.stats.lock().unwrap();
+            if clear {
+                stats.clear(true);
+            }
+            let mut row = CacheRow {
+                activity: stats.activity("summaries"),
+                ..CacheRow::default()
+            };
+            for (_, entry, info) in stats.entries() {
+                row.include(
+                    info,
+                    Some((entry.oldest_timestamp_ms, entry.newest_timestamp_ms)),
+                );
+            }
+            (stats.limit(), row)
+        };
+        let (file_budget, files) = self.storage.cache_stats(clear);
+        let mut activity = Activity::default();
+        let mut entries = 0;
+        let mut used_bytes = 0;
+        let mut oldest_filled_at_ms = None;
+        let mut newest_filled_at_ms = None;
+        for row in files
+            .iter()
+            .map(|(_, row)| row)
+            .chain(std::iter::once(&summary))
+        {
+            activity.add(row.activity);
+            entries += row.entries;
+            used_bytes += row.used_bytes;
+            if let Some(oldest) = row.oldest_filled_at_ms {
+                oldest_filled_at_ms =
+                    Some(oldest_filled_at_ms.map_or(oldest, |t: i64| t.min(oldest)));
+            }
+            newest_filled_at_ms = newest_filled_at_ms.max(row.newest_filled_at_ms);
+        }
+        let classes: Vec<_> = files
+            .into_iter()
+            .map(|(class, row)| FileClass { class, row })
+            .collect();
+        json!({
+            "sampledAtMs": Utc::now().timestamp_millis(),
+            "budgetBytes": file_budget + summary_budget,
+            "fileBudgetBytes": file_budget,
+            "summaryBudgetBytes": summary_budget,
+            "usedBytes": used_bytes,
+            "entries": entries,
+            "activity": activity,
+            "oldestFilledAtMs": oldest_filled_at_ms,
+            "newestFilledAtMs": newest_filled_at_ms,
+            "classes": classes,
+            "summaries": summary,
+        })
     }
 
     /// Returns normalized virtual-series settings from the primary directory, or a read or JSON
@@ -471,17 +546,20 @@ impl Queries {
     pub fn events(&self, params: &Params) -> ApiResult<Vec<u8>> {
         let query = Query::new(params, false)?;
         let names = requested_series(params)?;
+        let generation = self.stats.lock().unwrap().generation();
         let mut events = self.event_items(query, names)?;
         let summaries: Vec<_> = events.iter().map(Summary::from_events).collect();
         {
             let mut stats = self.stats.lock().unwrap();
-            for (event, summary) in events.iter().zip(summaries) {
-                if let Some(summary) = summary {
-                    let key = event.series.clone();
-                    let bytes = 256 + key.len() * 2;
-                    stats.put(key, summary, bytes);
-                } else {
-                    stats.remove(&event.series);
+            if stats.generation() == generation {
+                for (event, summary) in events.iter().zip(summaries) {
+                    if let Some(summary) = summary {
+                        let key = event.series.clone();
+                        let bytes = 256 + key.len() * 2;
+                        stats.put(key, summary, bytes, "summaries");
+                    } else {
+                        stats.remove(&event.series);
+                    }
                 }
             }
         }
@@ -507,13 +585,12 @@ impl Queries {
         let mut hits = 0;
         let mut missing = Vec::new();
         let mut summaries = HashMap::new();
-        {
+        let generation = {
             let mut stats = self.stats.lock().unwrap();
             for name in names {
-                match stats
-                    .get(name)
-                    .filter(|s| s.start == query.start && s.end == query.end)
-                {
+                match stats.get(name, "summaries", |s| {
+                    s.start == query.start && s.end == query.end
+                }) {
                     Some(summary) => {
                         hits += 1;
                         summaries.insert(name.as_str(), *summary);
@@ -521,7 +598,8 @@ impl Queries {
                     None => missing.push(name.clone()),
                 }
             }
-        }
+            stats.generation()
+        };
         if !missing.is_empty() {
             let computed: Vec<_> = self
                 .event_items(query, &missing)?
@@ -534,8 +612,10 @@ impl Queries {
                     if summaries.insert(name.as_str(), summary).is_some() {
                         hits += 1;
                     }
-                    stats.put(name.clone(), summary, 256 + name.len() * 2);
-                } else {
+                    if stats.generation() == generation {
+                        stats.put(name.clone(), summary, 256 + name.len() * 2, "summaries");
+                    }
+                } else if stats.generation() == generation {
                     stats.remove(name);
                 }
             }

@@ -174,6 +174,8 @@ impl App {
             (Method::GET, "/stats") => {
                 return json_value(&self.queries.stats(&parse_query(query))?)
             }
+            (Method::GET, "/cache-stats") => return json_value(&self.queries.cache_stats(false)),
+            (Method::DELETE, "/cache-stats") => return json_value(&self.queries.cache_stats(true)),
             (Method::GET, "/virtual-series") => return json_value(&self.queries.virtual_config()?),
             (Method::PUT, "/virtual-series") => {
                 let virtual_config = config::VirtualConfig::parse(parse_body(&body)?, true)?;

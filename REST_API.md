@@ -18,6 +18,7 @@ In-flight reads and responses can temporarily use additional memory.
 | `GET /series` | Series picker and MQTT log catalog |
 | `GET /events` | Charts and MQTT logs, with both single-series and batch requests |
 | `GET /stats` | Current and maximum values for stat widgets |
+| `GET /cache-stats` and `DELETE /cache-stats` | Inspect and clear the Rust server caches |
 | `GET /virtual-series` and `PUT /virtual-series` | Load and save derived series and unit overrides |
 | `GET /dashboards` | List saved dashboard names |
 | `GET /dashboards/{name}` and `PUT /dashboards/{name}` | Load and save a dashboard |
@@ -159,6 +160,30 @@ source precision is zero. A cached event summary is reused for matching
 series and exact bounds, regardless of `minPoints`; otherwise stats
 queries events using automatic granularity. The counters count two
 values per requested series and two per cache hit, respectively.
+
+### Cache stats
+
+`GET /cache-stats` reports the shared file and series-summary caches.
+`DELETE /cache-stats` clears both and resets their counters. It returns an
+empty snapshot using the same schema. The configured budgets stay in effect.
+
+The response contains `sampledAtMs`, `budgetBytes`, `fileBudgetBytes`,
+`summaryBudgetBytes`, `usedBytes`, `entries`, global `activity`, file
+`classes`, and `summaries`. Each class has a `class` label (`raw`, `1s`,
+`5s`, `15s`, `1m`, `5m`, `15m`, or `1h`). Both the class rows and
+`summaries` include `entries`, estimated `usedBytes`, `oldestTimestampMs`,
+and `newestTimestampMs`. The time bounds are actual cached sample
+timestamps, or null when no samples are represented. The response and each
+row also include `oldestFilledAtMs` and `newestFilledAtMs`, the earliest
+and latest insertion times of entries still in the cache. A replacement
+sets a new insertion time. Hits leave it intact. Empty rows return null
+for both fill timestamps.
+
+The global and per-row counters are `hits`, `misses`, `evictions`, and
+`skipped`. Misses include stale entries. Evictions count removals to stay
+within budget, and skipped insertions count entries that did not fit.
+The accounting covers retained entries. Temporary request data and the
+server's other allocations are outside this budget.
 
 ### Dashboards and settings
 

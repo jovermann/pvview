@@ -745,3 +745,45 @@ menu {
     flex-wrap: wrap;
   }
 }
+
+.cache-stats-view {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cache-stats-budgets,
+.cache-stats-status {
+  padding: 6px 8px;
+  color: var(--muted);
+}
+
+.cache-stats-table {
+  width: 100%;
+  border-spacing: 0;
+  white-space: nowrap;
+}
+
+.cache-stats-table th,
+.cache-stats-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+}
+
+.cache-stats-table th:first-child {
+  text-align: left;
+}
+
+.cache-stats-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--panel-2);
+}
+
+.cache-stats-table tbody tr:first-child,
+.cache-stats-table tbody tr:last-child {
+  background: var(--panel-2);
+}
