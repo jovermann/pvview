@@ -391,3 +391,116 @@ fn cache_stats_reports_coverage_activity_and_clear() {
                 && row["newestFilledAtMs"].is_null()));
     }
 }
+
+/// Sign changes inside an interval remain separate, and missing time is reported.
+#[test]
+fn energy_balance_preserves_both_directions_and_reports_gaps() {
+    let server = Server::start();
+    let mut bytes = HEADER.to_vec();
+    bytes.extend([0xf5, 0, 1, 4]);
+    bytes.extend(b"grid");
+    // 30 seconds in each direction, then a 65-second gap after the hold expires.
+    for (offset, value) in [(0, 3600.0), (30_000, -1800.0), (155_000, 3600.0)] {
+        raw_event(&mut bytes, FEB_20 + offset, value);
+    }
+    fs::write(server.root.join("example_data/data_2026-02-20.tsdb"), bytes).unwrap();
+
+    let (status, response) = server.request(
+        "POST",
+        "/energy-balance",
+        Some(json!({
+            "series": ["grid", "missing"],
+            "boundaries": [FEB_20, FEB_20 + 60_000, FEB_20 + 150_000, FEB_20 + 155_000]
+        })),
+    );
+    assert_eq!(status, 200, "{response}");
+    assert_eq!(
+        response["series"][0]["bins"],
+        json!([
+            {"positive": 30.0, "negative": 15.0, "coveredMs": 60_000},
+            {"positive": 0.0, "negative": 15.0, "coveredMs": 30_000},
+            {"positive": 0.0, "negative": 0.0, "coveredMs": 0}
+        ])
+    );
+    assert_eq!(response["series"][1]["bins"][0]["coveredMs"], 0);
+}
+
+/// Archived samples have fixed slots and contribute only their overlap to each interval.
+#[test]
+fn energy_balance_splits_archived_slots_at_interval_edges() {
+    let server = Server::start();
+    compact(
+        &server.root.join("archive/dsda_2026-02-20.1s.tsdb"),
+        1000,
+        1,
+        &[("battery", &[3600, -1800])],
+    );
+    let (status, response) = server.request(
+        "POST",
+        "/energy-balance",
+        Some(json!({
+            "series": ["battery"],
+            "boundaries": [FEB_20 + 250, FEB_20 + 1_500, FEB_20 + 2_500]
+        })),
+    );
+    assert_eq!(status, 200, "{response}");
+    assert_eq!(
+        response["series"][0]["bins"],
+        json!([
+            {"positive": 0.75, "negative": 0.25, "coveredMs": 1250},
+            {"positive": 0.0, "negative": 0.25, "coveredMs": 500}
+        ])
+    );
+}
+
+/// Optional coarse inputs reuse the stored bucket averages, including for virtual series.
+#[test]
+fn energy_balance_can_use_coarse_archive_inputs() {
+    let server = Server::start();
+    let archive = server.root.join("archive");
+    compact(
+        &archive.join("dsda_2026-02-20.1s.tsdb"),
+        1000,
+        1,
+        &[("grid", &[3600, -1800])],
+    );
+    compact(
+        &archive.join("dsda_2026-02-20.15m.tsdb"),
+        900_000,
+        3,
+        &[("grid", &[-1800, 900, 3600])],
+    );
+    let (status, _) = server.request(
+        "PUT",
+        "/virtual-series",
+        Some(json!({
+            "alignWindowMs": 1000,
+            "unitOverrides": [],
+            "virtualSeries": [{"name": "double", "left": "grid", "op": "*", "right": "2"}]
+        })),
+    );
+    assert_eq!(status, 200);
+    let (status, response) = server.request(
+        "POST",
+        "/energy-balance",
+        Some(json!({
+            "series": ["grid", "double"],
+            "boundaries": [FEB_20, FEB_20 + 900_000],
+            "sourceResolution": "15m",
+        })),
+    );
+    assert_eq!(status, 200, "{response}");
+    assert_eq!(response["sourceResolution"], "15m");
+    assert_eq!(
+        response["series"][0]["bins"][0],
+        json!({
+            "positive": 225.0, "negative": 0.0, "coveredMs": 900_000
+        })
+    );
+    assert_eq!(
+        response["series"][1]["bins"][0],
+        json!({
+            "positive": 450.0, "negative": 0.0, "coveredMs": 900_000
+        })
+    );
+}

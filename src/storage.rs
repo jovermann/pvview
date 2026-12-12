@@ -4,7 +4,7 @@ use crate::cache::{Cache, CacheRow};
 use crate::tsdb::Tsdb;
 use crate::{ApiError, ApiResult};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, Metadata};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -242,6 +242,42 @@ impl Storage {
             family.compact_prefix(),
             label(width)
         ))
+    }
+
+    /// Finds UTC days worth considering for an energy query over `start..end`.
+    /// For long ranges, avoid a filesystem probe for every empty day in the chart.
+    pub fn energy_days(&self, start: i64, end: i64) -> Vec<i64> {
+        let days = start.div_euclid(DAY)..=(end - 1).div_euclid(DAY);
+        if days.end() - days.start() <= 30
+            || [Family::Main, Family::Mqtt]
+                .into_iter()
+                .any(|family| self.legacy_raw(family).is_some())
+        {
+            return days.map(|index| index * DAY).collect();
+        }
+        let mut available = BTreeSet::new();
+        for dir in self.dirs() {
+            let Ok(entries) = fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else { continue };
+                if !name.ends_with(".tsdb")
+                    || !["data_", "mqttlog_", "dsda_", "dsmq_"]
+                        .into_iter()
+                        .any(|prefix| name.starts_with(prefix))
+                {
+                    continue;
+                }
+                if let Some(day) = file_day(Path::new(name)) {
+                    if days.contains(&day.div_euclid(DAY)) {
+                        available.insert(day);
+                    }
+                }
+            }
+        }
+        available.into_iter().collect()
     }
 
     /// Returns a version-matched snapshot of `path`, reporting I/O or format errors. On append, it

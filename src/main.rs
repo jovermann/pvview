@@ -2,6 +2,7 @@
 
 mod cache;
 mod config;
+mod energy;
 mod query;
 mod storage;
 mod tsdb;
@@ -21,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Semaphore;
 
 /// Dashboard protocol version advertised by the health endpoint.
-const API_VERSION: u32 = 23;
+const API_VERSION: u32 = 24;
 /// Maximum number of bytes accepted in a configuration request body.
 const BODY_LIMIT: usize = 16 * 1024 * 1024;
 /// Result type for request handling, carrying either a value of type T or a structured API error.
@@ -170,6 +171,10 @@ impl App {
             }
             (Method::GET, "/events") => {
                 return Ok(json_response(self.queries.events(&parse_query(query))?))
+            }
+            (Method::POST, "/energy-balance") => {
+                let request = energy::EnergyRequest::parse(parse_body(&body)?)?;
+                return json_value(&self.queries.energy_balance(request)?);
             }
             (Method::GET, "/stats") => {
                 return json_value(&self.queries.stats(&parse_query(query))?)
@@ -419,7 +424,7 @@ async fn handle(State(app): State<Arc<App>>, request: Request) -> Response {
     }
     if request.method() == Method::GET && request.uri().path() == "/health" {
         return json_value(&json!({"ok": true, "apiVersion": API_VERSION,
-            "serverVersion": format!("tsdb_server.py api-v{API_VERSION}")}))
+            "serverVersion": format!("tsdb_server api-v{API_VERSION}")}))
         .unwrap_or_else(ApiError::response);
     }
     let (parts, body) = request.into_parts();

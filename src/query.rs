@@ -2,6 +2,7 @@
 
 use crate::cache::{Activity, Cache, CacheRow};
 use crate::config::{self, VirtualConfig};
+use crate::energy::{self, EnergyBin, EnergyRequest, MAX_HOLD_MS};
 use crate::storage::{basename, label, Family, FileView, Storage, DAY, LEVELS};
 use crate::tsdb::{Aggregate, Point, Scalar};
 use crate::virtual_series::Evaluator;
@@ -659,26 +660,7 @@ impl Queries {
                 today,
             );
             for ((name, result), seen) in names.iter().zip(&mut series).zip(&mut seen) {
-                let (family, storage_name) = Family::from_series(name);
-                let data = if let Some((topic, field)) = synthetic(name) {
-                    let raw = self.real_day(&files, Family::Mqtt, topic, &window, 0, false)?;
-                    let points = synthetic_points(raw.points, field, day, width);
-                    SeriesData {
-                        points,
-                        files: raw.files,
-                        decimals: Some(3),
-                        downsampled: width > 0,
-                    }
-                } else if family == Family::Main {
-                    match evaluator.get(storage_name)? {
-                        Some(data) => data,
-                        None => {
-                            self.real_day(&files, family, storage_name, &window, width, false)?
-                        }
-                    }
-                } else {
-                    self.real_day(&files, family, storage_name, &window, width, false)?
-                };
+                let data = self.day_series(name, &files, &window, width, &mut evaluator)?;
                 result.attach(data, width, seen);
             }
         }
@@ -712,6 +694,139 @@ impl Queries {
                 }
             })
             .collect())
+    }
+
+    /// Reads a real, virtual, or extracted MQTT series for one day's query window.
+    fn day_series(
+        &self,
+        name: &str,
+        files: &FileView<'_>,
+        window: &DayWindow,
+        width: i64,
+        evaluator: &mut Evaluator<'_>,
+    ) -> ApiResult<SeriesData> {
+        let (family, storage_name) = Family::from_series(name);
+        if let Some((topic, field)) = synthetic(name) {
+            let raw = self.real_day(files, Family::Mqtt, topic, window, 0, false)?;
+            return Ok(SeriesData {
+                points: synthetic_points(raw.points, field, window.day, width),
+                files: raw.files,
+                decimals: Some(3),
+                downsampled: width > 0,
+            });
+        }
+        if family == Family::Main {
+            if let Some(data) = evaluator.get(storage_name)? {
+                return Ok(data);
+            }
+        }
+        self.real_day(files, family, storage_name, window, width, false)
+    }
+
+    /// Computes signed power integrals in every requested interval. One day's
+    /// snapshots are retained at a time even for queries spanning many years.
+    pub fn energy_balance(&self, request: EnergyRequest) -> ApiResult<Value> {
+        let EnergyRequest {
+            series,
+            boundaries,
+            source_resolution,
+        } = request;
+        let width = source_resolution.width();
+        let start = boundaries[0];
+        let now = Utc::now().timestamp_millis();
+        let today = now.div_euclid(DAY) * DAY;
+        let end = (*boundaries.last().unwrap()).min(now);
+        let mut bins = vec![vec![EnergyBin::default(); boundaries.len() - 1]; series.len()];
+        let virtual_config = self.virtual_config()?;
+        if start < end {
+            for day in self.storage.energy_days(start, end) {
+                let clip = start.max(day)..end.min(day + DAY);
+                let read_start = day.max(clip.start - MAX_HOLD_MS.max(width));
+                let read_end = (clip.end + (width / 2).max(500))
+                    .min(day + DAY - 1)
+                    .min(now);
+                let window = DayWindow::new(day, read_start, read_end, today);
+                let files = self.storage.view();
+                let archived = [Family::Main, Family::Mqtt]
+                    .map(|family| (family, self.storage.compact(family, &window.date, 1000)));
+                let mut evaluator = Evaluator::new(
+                    self,
+                    &files,
+                    &virtual_config,
+                    day,
+                    read_start..=read_end,
+                    width,
+                    today,
+                );
+                // Evaluate historical virtual operands from the archived one-second points.
+                // Re-reading and aligning the much larger raw streams on every request is costly.
+                let detailed_width = if archived[0].1.is_some() { 1000 } else { 0 };
+                let mut detailed = Evaluator::new(
+                    self,
+                    &files,
+                    &virtual_config,
+                    day,
+                    read_start..=read_end,
+                    detailed_width,
+                    today,
+                );
+                for (name, bins) in series.iter().zip(&mut bins) {
+                    let coarse = if width > 0 {
+                        self.day_series(name, &files, &window, width, &mut evaluator)?
+                    } else {
+                        SeriesData::default()
+                    };
+                    let data = if coarse.points.is_empty() {
+                        let (family, channel) = Family::from_series(name);
+                        let virtual_series = family == Family::Main
+                            && virtual_config
+                                .virtual_series
+                                .iter()
+                                .any(|item| item.name == channel);
+                        let archive = archived
+                            .iter()
+                            .find(|(kind, _)| *kind == family)
+                            .and_then(|(_, path)| path.as_ref());
+                        let stored = if let Some(path) =
+                            archive.filter(|_| !virtual_series && synthetic(name).is_none())
+                        {
+                            Self::stored_day(
+                                &files,
+                                path.clone(),
+                                channel,
+                                day,
+                                read_start,
+                                read_end,
+                            )?
+                        } else {
+                            SeriesData::default()
+                        };
+                        if stored.points.is_empty() {
+                            self.day_series(name, &files, &window, 0, &mut detailed)?
+                        } else {
+                            stored
+                        }
+                    } else {
+                        coarse
+                    };
+                    let archived_seconds = !data.files.is_empty()
+                        && data.files.iter().all(|file| file.ends_with(".1s.tsdb"));
+                    energy::integrate(
+                        &data.points,
+                        archived_seconds,
+                        clip.clone(),
+                        &boundaries,
+                        bins,
+                    );
+                }
+            }
+        }
+        let items: Vec<_> = series
+            .into_iter()
+            .zip(bins)
+            .map(|(name, bins)| json!({"series": name, "bins": bins}))
+            .collect();
+        Ok(json!({"series": items, "sourceResolution": source_resolution}))
     }
 
     /// Reads stored series `name` in `family` for `window`, reusing the `files` snapshot view.

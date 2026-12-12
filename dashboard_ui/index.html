@@ -28,6 +28,8 @@
           <button class="add-menu-item" data-action="add-window" data-kind="mqtttable">MQTT Explorer Table</button>
           <button class="add-menu-item" data-action="add-window" data-kind="solarnoon">Solar Noon Shift</button>
           <button class="add-menu-item" data-action="add-window" data-kind="console">Console</button>
+          <button class="add-menu-item" data-action="add-window" data-kind="energy-balance">Energy balance</button>
+          <button class="add-menu-item" data-action="add-window" data-kind="live-energy">Live power flow</button>
           <button class="add-menu-item" data-action="add-window" data-kind="cache-stats">Cache stats</button>
         </div>
       </div>
@@ -441,8 +443,83 @@
     </form>
   </dialog>
 
+  <dialog id="energyWindowSettingsDialog" class="modal">
+    <form id="energyWindowSettingsForm" method="dialog" class="modal-content">
+      <h2 id="energyWindowSettingsTitle">Energy balance settings</h2>
+      <div id="energyBarSettingsFields" class="settings-grid">
+        <label for="energyBarWidth">Max bar width (px)</label>
+        <div><input id="energyBarWidth" type="number" min="1" max="40" step="1" required /></div>
+        <label for="energyBarGap">Gap between bars (px)</label>
+        <div><input id="energyBarGap" type="number" min="0" max="40" step="1" required /></div>
+        <label for="energySourceResolution">Source resolution</label>
+        <div><select id="energySourceResolution">
+          <option value="auto">Auto</option>
+          <option value="detailed">Detailed (raw or 1 s)</option>
+          <option value="1m">1 minute</option>
+          <option value="5m">5 minutes</option>
+          <option value="15m">15 minutes</option>
+        </select></div>
+      </div>
+      <div id="energyLiveSettingsFields" class="settings-grid" hidden>
+        <label for="energyIconSize">Icon size</label>
+        <div><select id="energyIconSize">
+          <option value="small">Small</option>
+          <option value="medium">Medium</option>
+          <option value="large">Large</option>
+          <option value="extra-large">Extra large</option>
+          <option value="huge">Huge</option>
+        </select></div>
+        <label for="energyMeterLayout">Lines per meter</label>
+        <div><select id="energyMeterLayout">
+          <option value="two">Two lines</option>
+          <option value="three">Three lines</option>
+        </select></div>
+        <label for="energyBusName">Bus name</label>
+        <div><input id="energyBusName" type="text" list="energyBusNames" maxlength="60" placeholder="Electrical bus" /></div>
+        <datalist id="energyBusNames">
+          <option value="Electrical bus"></option>
+          <option value="Busbar"></option>
+          <option value="Main bus"></option>
+          <option value="AC bus"></option>
+          <option value="DC bus"></option>
+          <option value="Electrical node"></option>
+          <option value="Power hub"></option>
+        </datalist>
+        <label for="energyBusIcon">Bus icon</label>
+        <div class="energy-bus-icon-picker">
+          <select id="energyBusIcon"></select>
+          <span id="energyBusIconPreview" class="energy-flow-symbol energy-flow-bus-symbol" aria-hidden="true"></span>
+        </div>
+      </div>
+      <menu>
+        <button id="energyWindowRemove" type="button" class="btn danger menu-left">Remove Window</button>
+        <button id="energyWindowCancel" type="button" class="btn">Cancel</button>
+        <button id="energyWindowSave" type="submit" class="btn accent">Save</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="energySettingsDialog" class="modal">
+    <form id="energySettingsForm" method="dialog" class="modal-content">
+      <h2>Energy flow series</h2>
+      <p class="energy-settings-note">Energy balance and Live power flow share these settings. For a net house meter, use the house row and leave any generation already included in that meter unassigned.</p>
+      <label class="energy-settings-note">
+        <input type="checkbox" id="energyUnknownSeries" />
+        Include series with unknown units
+      </label>
+      <datalist id="energySeriesChoices"></datalist>
+      <div id="energySettingsRows" class="energy-settings-rows"></div>
+      <p id="energySettingsStatus" class="energy-settings-note" role="status"></p>
+      <menu>
+        <button class="btn" type="button" id="energySettingsCancel">Cancel</button>
+        <button class="btn accent" type="submit">Apply</button>
+      </menu>
+    </form>
+  </dialog>
+
   <script src="https://cdn.jsdelivr.net/npm/gridstack@10.2.0/dist/gridstack-all.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+  <script src="/static/energy.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

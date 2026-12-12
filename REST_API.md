@@ -1,11 +1,11 @@
 # TSDB server REST API
 
-`tsdb_server.py` serves the dashboard and a same-origin JSON API with no
-`/api` prefix. The current API version is **23**. The dashboard checks that
-`GET /health` reports exactly that integer before proceeding.
+The Rust `tsdb_server` serves the dashboard and a same-origin JSON API
+on port 8080 by default, with no `/api` prefix. The current API version
+is **24**. The dashboard checks that `GET /health` reports exactly that
+integer before proceeding.
 
-The Rust `tsdb_server` binary serves the same dashboard API on port 8080
-by default. It checks `--data-dir2` for missing TSDB files when a fallback
+The server checks `--data-dir2` for missing TSDB files when a fallback
 directory is configured. Configuration JSON is always read from and written
 to the primary data directory. `--mem-limit` bounds retained caches in MiB.
 In-flight reads and responses can temporarily use additional memory.
@@ -17,6 +17,7 @@ In-flight reads and responses can temporarily use additional memory.
 | `GET /health` | Startup version check |
 | `GET /series` | Series picker and MQTT log catalog |
 | `GET /events` | Charts and MQTT logs, with both single-series and batch requests |
+| `POST /energy-balance` | Directional power integrals for Energy balance |
 | `GET /stats` | Current and maximum values for stat widgets |
 | `GET /cache-stats` and `DELETE /cache-stats` | Inspect and clear the Rust server caches |
 | `GET /virtual-series` and `PUT /virtual-series` | Load and save derived series and unit overrides |
@@ -45,7 +46,7 @@ strings. A missing timezone means UTC. Responses use Unix milliseconds.
 ### Health
 
 ```json
-{"ok":true,"apiVersion":23,"serverVersion":"tsdb_server.py api-v23"}
+{"ok":true,"apiVersion":24,"serverVersion":"tsdb_server api-v24"}
 ```
 
 ### Series catalog
@@ -132,6 +133,30 @@ can use that day's `dsda_*.1s.tsdb`; its response can therefore report
 `downsampled: true` and `granularityMs: 1000`. Synthetic MQTT JSON fields
 are extracted from raw values, then optionally bucketed. Their output
 precision is three decimals.
+
+### Energy balance
+
+`POST /energy-balance` accepts a JSON object with `series` (1–16
+power-series names), `boundaries` (2–4001 strictly increasing Unix
+millisecond timestamps), and an optional `sourceResolution` (`detailed`,
+`1m`, `5m`, or `15m`). Consecutive boundaries define half-open intervals.
+The dashboard supplies the boundaries in the browser's local calendar.
+
+The response echoes `sourceResolution` and returns
+`series: [{"series":"name","bins":[...]}]`. Each bin
+contains `positive`, `negative`, and `coveredMs`. The two directional
+integrals are nonnegative, in the source series' power unit × hours,
+so W inputs yield Wh. The dashboard applies the configured units and
+meter signs and converts to kWh or interval-average kW. Archived
+one-second slots have fixed duration. Raw values are held until the
+next sample, up to 60 seconds. Missing or future intervals contribute
+no covered time.
+
+Detailed mode is the API default. Coarse mode uses available stored power
+averages and evaluates virtual series at the requested resolution. One
+coarse average can cancel flow in opposite directions within its bucket.
+For long ranges the dashboard selects coarse inputs automatically, and
+its window settings can select a different source resolution.
 
 ### Stats
 

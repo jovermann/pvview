@@ -1,5 +1,5 @@
 (() => {
-  const FRONTEND_API_VERSION = 23;
+  const FRONTEND_API_VERSION = 24;
   const SAVE_NEW_DASHBOARD_VALUE = '__save_new_dashboard__';
   const NEW_EMPTY_DASHBOARD_VALUE = '__new_empty_dashboard__';
   const AUTO_DETECT_LABEL = 'Auto Detect';
@@ -19,6 +19,14 @@
   let cacheStatsTimer = null;
   let cacheStatsRequest = null;
   let cacheStatsClearing = false;
+  let energyProfile = EnergyFlow.normalizeProfile();
+  let energyProfileInitialized = false;
+  let energyDefaultsRequest = null;
+  let energyCatalog = [];
+  let energyLiveTimer = null;
+  let energyLiveRequest = null;
+  let activeEnergyWindowSettingsId = null;
+  const energyBalanceMargins = { left: 54, right: 12 };
   let chartCounter = 0;
   let activeChartId = null;
 
@@ -243,7 +251,7 @@
       throw new Error(
         `Frontend expects API version ${FRONTEND_API_VERSION}, but server reports ${actualText}.\n`
         + `Server version: ${serverVersion}\n`
-        + 'Please restart/update tsdb_server.py and reload the browser.'
+        + 'Please restart/update tsdb_server and reload the browser.'
       );
     }
   }
@@ -738,7 +746,9 @@
       barResizeTimer = null;
       charts.forEach((c) => {
         if (c.kind === 'bar') {
-          refreshBar(c.id).catch((err) => console.error(err));
+          refreshBar(c.id).catch(console.error);
+        } else if (c.kind === 'energy-balance') {
+          refreshEnergyBalance(c.id).catch(console.error);
         }
       });
     }, 150);
@@ -996,6 +1006,7 @@
     const solarNoonResults = await Promise.allSettled(solarNoonPanelIds.map((id) => refreshSolarNoon(id)));
     const statResults = await Promise.allSettled(statPanelIds.map((id) => refreshStat(id)));
     const mqttTableResults = await Promise.allSettled(mqttTablePanelIds.map((id) => refreshMqttExplorerTable(id)));
+    await refreshEnergyWindows();
     await refreshCacheStats();
     const results = [...chartResults, ...durationResults, ...barResults, ...heatmapResults, ...solarNoonResults, ...statResults, ...mqttTableResults];
     const failed = results.filter((r) => r.status === 'rejected').length;
@@ -2108,6 +2119,539 @@
       });
     cacheStatsRequest = request;
     return request;
+  }
+
+  function energyMapping(role) {
+    const mapping = energyProfile[role.key];
+    const rule = effectiveDisplayRuleForSeries(mapping.series, unitForSeriesName(mapping.series), 3);
+    const unit = mapping.unit || EnergyFlow.inferUnit(mapping.series, rule.unit);
+    const factor = EnergyFlow.powerUnits[unit];
+    if (!mapping.series || !factor) return null;
+    return {
+      role, mapping,
+      factor: factor * (mapping.unit ? 1 : applyDisplayScale(1, rule)),
+    };
+  }
+
+  function energySourceMappings() {
+    return EnergyFlow.roles.map(energyMapping).filter(Boolean);
+  }
+
+  function energyUnitForSeries(name) {
+    return EnergyFlow.inferUnit(name, unitRuleForSeries(name)?.unit || unitForSeriesName(name));
+  }
+
+  function initializeEnergyProfile() {
+    if (energyProfileInitialized) return null;
+    const profile = energyProfile;
+    if (energyDefaultsRequest?.profile === profile) return energyDefaultsRequest.promise;
+    const request = { profile };
+    energyDefaultsRequest = request;
+    request.promise = fetchSeriesCatalog()
+      .then((names) => {
+        if (energyProfile !== profile || energyProfileInitialized) return;
+        energyProfile = EnergyFlow.suggestProfile(names, energyUnitForSeries, virtualSeriesDefs);
+        energyProfileInitialized = true;
+      })
+      .catch((error) => appendConsoleLine(`energy defaults unavailable: ${error.message}`))
+      .finally(() => {
+        if (energyDefaultsRequest === request) energyDefaultsRequest = null;
+      });
+    return request.promise;
+  }
+
+  function renderEnergySeriesChoices() {
+    const includeUnknown = document.getElementById('energyUnknownSeries').checked;
+    const choices = energyCatalog.filter((name) => {
+      const unit = energyUnitForSeries(name);
+      return unit !== null && (unit || includeUnknown);
+    });
+    const options = document.createDocumentFragment();
+    for (const name of choices) {
+      const option = document.createElement('option');
+      option.value = name;
+      options.appendChild(option);
+    }
+    document.getElementById('energySeriesChoices').replaceChildren(options);
+    return choices.length;
+  }
+
+  async function openEnergySettings() {
+    const dialog = document.getElementById('energySettingsDialog');
+    if (dialog.open) return;
+    await initializeEnergyProfile();
+    if (dialog.open) return;
+    const rows = document.getElementById('energySettingsRows');
+    const status = document.getElementById('energySettingsStatus');
+    document.getElementById('energyUnknownSeries').checked = false;
+    rows.innerHTML = EnergyFlow.roles.map((role) => {
+      const positive = role.positiveSupply ? role.supply : role.use;
+      return `<fieldset class="energy-settings-row" data-role="${role.key}">
+        <legend>${role.label}</legend>
+        <label>Series <input type="text" list="energySeriesChoices" data-field="series" autocomplete="off"></label>
+        <label>Units <select data-field="unit">
+          <option value="">Auto</option><option value="w">W</option><option value="kw">kW</option><option value="mw">MW</option>
+        </select></label>
+        <label>Meter sign <select data-field="sign">
+          <option value="normal">Positive = ${positive}</option>
+          <option value="reverse">Negative = ${positive}</option>
+        </select></label>
+        <label>Color <input type="color" data-field="color"></label>
+      </fieldset>`;
+    }).join('');
+    for (const row of rows.querySelectorAll('fieldset')) {
+      const mapping = energyProfile[row.dataset.role];
+      row.querySelector('[data-field="series"]').value = mapping.series;
+      row.querySelector('[data-field="unit"]').value = mapping.unit;
+      row.querySelector('[data-field="sign"]').value = mapping.reverse ? 'reverse' : 'normal';
+      row.querySelector('[data-field="color"]').value = mapping.color;
+    }
+    energyCatalog = [];
+    renderEnergySeriesChoices();
+    status.textContent = 'Loading power series…';
+    dialog.showModal();
+    try {
+      energyCatalog = await fetchSeriesCatalog();
+      if (dialog.open) {
+        status.textContent = renderEnergySeriesChoices() ? '' : 'No power series found in the selected range.';
+      }
+    } catch (error) {
+      if (dialog.open) status.textContent = `Could not load series. ${error.message}`;
+    }
+  }
+
+  function saveEnergySettings(event) {
+    event.preventDefault();
+    const status = document.getElementById('energySettingsStatus');
+    const profile = EnergyFlow.normalizeProfile();
+    const seen = new Set();
+    for (const row of document.querySelectorAll('#energySettingsRows fieldset')) {
+      const role = EnergyFlow.roles.find((item) => item.key === row.dataset.role);
+      const series = row.querySelector('[data-field="series"]').value.trim();
+      const unit = row.querySelector('[data-field="unit"]').value;
+      const reverse = row.querySelector('[data-field="sign"]').value === 'reverse';
+      if (series) {
+        const inferred = energyUnitForSeries(series);
+        if (inferred === null || (!unit && !inferred)) {
+          status.textContent = inferred === null ? `${role.label} needs a power series.`
+            : `Choose the source power unit for ${role.label}.`;
+          return;
+        }
+        if (seen.has(series)) {
+          status.textContent = 'Assign each series to one flow to avoid counting it twice.';
+          return;
+        }
+        seen.add(series);
+      }
+      const color = row.querySelector('[data-field="color"]').value;
+      profile[role.key] = { series, unit, reverse, color };
+    }
+    energyProfile = EnergyFlow.normalizeProfile(profile);
+    energyProfileInitialized = true;
+    document.getElementById('energySettingsDialog').close();
+    refreshEnergyWindows().catch(console.error);
+  }
+
+  const energyBusIcons = {
+    busbar: ['Busbar', ''],
+    lightning: ['Lightning bolt', 'ϟ'],
+    ac: ['AC waveform', '∿'],
+    dc: ['DC symbol', '⎓'],
+    node: ['Node', '⊙'],
+    junction: ['Cross junction', '⊕'],
+    ground: ['Ground', '⏚'],
+    switch: ['Switch', '⎇'],
+    socket: ['Socket', '⏣'],
+    circuit: ['Circuit bridge', '⋈'],
+    parallel: ['Parallel lines', '∥'],
+    branches: ['Branching arrow', '↳'],
+    exchange: ['Power exchange', '⇄'],
+    bidirectional: ['Two-way arrow', '↔'],
+    network: ['Network', '⌘'],
+    grid: ['Grid', '▦'],
+    diamond: ['Diamond', '◇'],
+    hexagon: ['Hexagon', '⬡'],
+    triangle: ['Triangle', '△'],
+    square: ['Square', '□'],
+    star: ['Star', '✦'],
+    sun: ['Sun', '☼'],
+  };
+  const defaultEnergyBusName = 'Electrical bus';
+
+  function setEnergyBusIcon(element, icon) {
+    element.dataset.busIcon = icon;
+    element.textContent = energyBusIcons[icon][1];
+  }
+
+  function updateEnergyBus(cfg) {
+    const bus = cfg.hostEl.querySelector('.energy-flow-bus');
+    if (!bus) return;
+    bus.setAttribute('aria-label', `${cfg.busName} balance`);
+    bus.querySelector('.energy-flow-bus-name').textContent = cfg.busName;
+    setEnergyBusIcon(bus.querySelector('.energy-flow-bus-symbol'), cfg.busIcon);
+  }
+
+  function openEnergyWindowSettings(id) {
+    const cfg = charts.get(id);
+    if (!cfg || (cfg.kind !== 'energy-balance' && cfg.kind !== 'live-energy')) return;
+    const balance = cfg.kind === 'energy-balance';
+    activeEnergyWindowSettingsId = id;
+    document.getElementById('energyWindowSettingsTitle').textContent =
+      balance ? 'Energy balance settings' : 'Live power flow settings';
+    document.getElementById('energyBarSettingsFields').hidden = !balance;
+    document.getElementById('energyLiveSettingsFields').hidden = balance;
+    document.getElementById('energySourceResolution').value = cfg.sourceResolution;
+    if (!balance) {
+      document.getElementById('energyIconSize').value = cfg.iconSize;
+      document.getElementById('energyMeterLayout').value = cfg.meterLayout;
+      document.getElementById('energyBusName').value = cfg.busName;
+      document.getElementById('energyBusIcon').value = cfg.busIcon;
+      setEnergyBusIcon(document.getElementById('energyBusIconPreview'), cfg.busIcon);
+    }
+    for (const [field, value] of [['energyBarWidth', cfg.maxBarWidthPx], ['energyBarGap', cfg.barGapPx]]) {
+      const input = document.getElementById(field);
+      input.disabled = !balance;
+      if (balance) input.value = value;
+    }
+    document.getElementById('energyWindowSettingsDialog').showModal();
+  }
+
+  function energyBalancePlotWidth(cfg) {
+    return Math.max(1, cfg.hostEl.clientWidth - energyBalanceMargins.left - energyBalanceMargins.right);
+  }
+
+  function addEnergyWindow(kind, options = {}) {
+    const live = kind === 'live-energy';
+    const id = String(++chartCounter);
+    const widget = document.createElement('div');
+    widget.innerHTML = '<div class="grid-stack-item-content"></div>';
+    const node = grid.addWidget(widget, {
+      x: Number.isFinite(options.x) ? options.x : undefined,
+      y: Number.isFinite(options.y) ? options.y : undefined,
+      w: options.w || (live ? 6 : 12),
+      h: options.h || 4,
+    });
+    const panel = document.createElement('div');
+    panel.className = 'panel';
+    const title = live ? 'Live power flow' : 'Energy balance';
+    const interval = Object.hasOwn(EnergyFlow.intervals, options.interval) ? options.interval : 'hour';
+    panel.innerHTML = `
+      <div class="panel-header">
+        <div class="panel-title-wrap">
+          <div class="panel-title" id="title-${id}">${title}</div>
+          <div class="panel-title-meta" id="titlemeta-${id}"></div>
+        </div>
+        <div class="panel-actions">
+          <span class="panel-spinner" id="spinner-${id}" aria-hidden="true"></span>
+          ${live ? '' : `<select class="heatmap-series-select" aria-label="Energy balance interval" title="Interval" data-action="energy-interval" data-id="${id}">
+            ${Object.entries(EnergyFlow.intervals).map(([key, label]) => `<option value="${key}">${label}</option>`).join('')}
+          </select>`}
+          <button type="button" class="icon-btn" data-action="energy-settings" title="Configure shared power series">Series</button>
+          <button type="button" class="settings-gadget" data-action="energy-window-settings" data-id="${id}" title="Settings" aria-label="Window settings">⚙️</button>
+        </div>
+      </div>
+      <div class="energy-window-space">
+        <div class="energy-window-message" role="status">Choose the shared power series.</div>
+        <div class="${live ? 'energy-live-view' : 'chart energy-balance-view'}"></div>
+      </div>`;
+    node.querySelector('.grid-stack-item-content').appendChild(panel);
+    const select = panel.querySelector('select');
+    if (select) select.value = interval;
+    const hostEl = panel.querySelector(live ? '.energy-live-view' : '.energy-balance-view');
+    const instance = live ? null : echarts.init(hostEl, null, { renderer: 'canvas' });
+    const busName = typeof options.busName === 'string' ? options.busName.trim().slice(0, 60) : '';
+    charts.set(id, {
+      id, kind, node, panel, hostEl, instance, interval, revision: 0,
+      maxBarWidthPx: normalizeBarWidthPx(options.maxBarWidthPx ?? 24),
+      barGapPx: normalizeBarGapPx(options.barGapPx ?? 6),
+      sourceResolution: ['auto', 'detailed', '1m', '5m', '15m'].includes(options.sourceResolution) ? options.sourceResolution : 'auto',
+      iconSize: ['small', 'medium', 'large', 'extra-large', 'huge'].includes(options.iconSize) ? options.iconSize : 'medium',
+      meterLayout: options.meterLayout === 'three' ? 'three' : 'two',
+      busName: busName || defaultEnergyBusName,
+      busIcon: Object.hasOwn(energyBusIcons, options.busIcon) ? options.busIcon : 'busbar',
+    });
+    if (!options.deferRefresh) {
+      requestAnimationFrame(() => {
+        if (charts.get(id)?.panel !== panel) return;
+        const header = panel.querySelector('.panel-header').getBoundingClientRect();
+        const toolbarBottom = document.querySelector('.topbar')?.getBoundingClientRect().bottom ?? 0;
+        if (header.top < toolbarBottom || header.bottom > window.innerHeight) {
+          window.scrollBy(0, header.top - toolbarBottom - 8);
+        }
+      });
+    }
+    if (live && energyLiveTimer === null) {
+      energyLiveTimer = setInterval(() => {
+        if (!document.hidden && energyProfileInitialized) refreshLiveEnergy().catch(console.error);
+      }, 10000);
+    }
+    if (!options.deferRefresh) {
+      if (!energyProfileInitialized) {
+        energyWindowMessage(charts.get(id), 'Finding power series…');
+        if (energyDefaultsRequest?.profile !== energyProfile) refreshEnergyWindows().catch(console.error);
+      } else {
+        (live ? refreshLiveEnergy() : refreshEnergyBalance(id)).catch(console.error);
+      }
+    }
+    return id;
+  }
+
+  function energyWindowMessage(cfg, message) {
+    const status = cfg.panel.querySelector('.energy-window-message');
+    status.textContent = message;
+    status.hidden = !message;
+  }
+
+  function renderEnergyBalance(cfg, edges, sources, result, resolution) {
+    const byName = new Map(result.series.map((item) => [item.series, item.bins]));
+    const power = cfg.interval === 'power';
+    const unit = power ? 'kW' : 'kWh';
+    const count = edges.length - 1;
+    const bars = EnergyFlow.balanceBars(energyBalancePlotWidth(cfg), count, cfg.maxBarWidthPx, cfg.barGapPx);
+    const coverage = Array.from({ length: count }, () => 1);
+    const stacks = [];
+    let hasData = false;
+    for (const { role, mapping, factor } of sources) {
+      const supply = [];
+      const use = [];
+      const bins = byName.get(mapping.series);
+      for (let index = 0; index < count; index += 1) {
+        const bin = bins?.[index];
+        const duration = edges[index + 1] - edges[index];
+        coverage[index] = Math.min(coverage[index], (bin?.coveredMs || 0) / duration);
+        if (!bin?.coveredMs) {
+          supply.push(null);
+          use.push(null);
+          continue;
+        }
+        hasData = true;
+        const scale = factor * (power ? EnergyFlow.hour / bin.coveredMs : 1);
+        const [into, out] = EnergyFlow.directional(role, mapping, bin.positive, bin.negative);
+        supply.push(into * scale);
+        use.push(-out * scale);
+      }
+      for (const [name, data, opacity] of [[role.supply, supply, 1], [role.use, use, 0.65]]) {
+        const active = data.some((value) => value !== null && value !== 0);
+        const idle = (opacity === 1 ? use : supply).every((value) => !value);
+        const primary = role.positiveSupply ? opacity === 1 : opacity !== 1;
+        if (!active && !(primary && idle && data.some((value) => value === 0))) continue;
+        stacks.push({ name, data, type: 'bar', stack: 'flows', stackStrategy: 'samesign', barWidth: bars.width, itemStyle: { color: mapping.color, opacity } });
+      }
+    }
+    setPanelTitleMeta(cfg.id, resolution === 'detailed'
+      ? (power ? unit : `${unit} · estimated`) : `${unit} · ${resolution} average inputs`);
+    energyWindowMessage(cfg, hasData ? '' : 'No power samples in the selected range.');
+    const intervalFormatter = new Intl.DateTimeFormat(undefined,
+      ['minute', 'hour', 'power'].includes(cfg.interval)
+        ? { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+          ...(power && edges[1] - edges[0] < 60000 ? { second: '2-digit' } : {}) }
+        : cfg.interval === 'year' ? { year: 'numeric' }
+          : cfg.interval === 'month' ? { month: 'short', year: 'numeric' }
+            : { month: 'short', day: 'numeric' });
+    cfg.instance.setOption({
+      animation: false,
+      legend: { type: 'scroll', textStyle: { color: '#b8c5d5' } },
+      grid: { left: energyBalanceMargins.left + bars.leftPadding, right: energyBalanceMargins.right, top: 46, bottom: 31 },
+      xAxis: {
+        type: 'category', data: edges.slice(0, -1),
+        axisLabel: { color: '#aebbc9', formatter: (value) => intervalFormatter.format(Number(value)) },
+      },
+      yAxis: {
+        type: 'value', name: unit,
+        axisLabel: { color: '#aebbc9' }, nameTextStyle: { color: '#aebbc9' },
+        splitLine: { lineStyle: { color: '#303b4a' } },
+      },
+      tooltip: {
+        trigger: 'axis', confine: true,
+        formatter: (values) => {
+          const index = values[0]?.dataIndex;
+          if (index === undefined) return '';
+          const from = new Date(edges[index]).toLocaleString();
+          const to = new Date(edges[index + 1]).toLocaleString();
+          const items = values.filter((item) => Number.isFinite(item.value) && item.value !== 0);
+          const lines = items.map((item) => `${item.marker} ${htmlEscape(item.seriesName)}: ${Math.abs(item.value).toFixed(3)} ${unit}`);
+          if (!items.length && values.some((item) => item.value === 0)) lines.push(`0 ${unit}`);
+          if (coverage[index] < 0.999) lines.push(`Lowest series coverage: ${Math.round(coverage[index] * 100)}%`);
+          return [`${htmlEscape(from)} – ${htmlEscape(to)}`, ...lines].join('<br>');
+        },
+      },
+      series: stacks,
+    }, true);
+  }
+
+  async function refreshEnergyBalance(id) {
+    const cfg = charts.get(id);
+    if (!cfg || cfg.kind !== 'energy-balance') return;
+    const revision = ++cfg.revision;
+    const sources = energySourceMappings();
+    const { start, end } = getRange();
+    const edges = EnergyFlow.balanceBoundaries(
+      cfg.interval, start, end, energyBalancePlotWidth(cfg), cfg.maxBarWidthPx, cfg.barGapPx,
+    );
+    if (!sources.length || edges.length < 2) {
+      cfg.instance.clear();
+      energyWindowMessage(cfg, !sources.length ? 'Choose the shared power series.'
+        : end > start ? 'Choose a shorter date range or a coarser interval.' : 'Choose a valid date range.');
+      return;
+    }
+    setPanelBusy(id, true);
+    try {
+      const resolution = EnergyFlow.sourceResolution(cfg.sourceResolution, cfg.interval);
+      const result = await apiJson('/energy-balance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ series: sources.map((item) => item.mapping.series), boundaries: edges, sourceResolution: resolution }),
+      });
+      if (charts.get(id) === cfg && cfg.revision === revision) {
+        // Keep the entire selected range and omit only added history without readings.
+        const firstSelected = edges.findIndex((time, index) => time <= start && edges[index + 1] > start);
+        const firstReading = result.series.reduce((first, item) => {
+          const index = item.bins.findIndex((bin) => bin.coveredMs > 0);
+          return index < 0 ? first : Math.min(first, index);
+        }, firstSelected > 0 ? firstSelected : 0);
+        const visible = { series: result.series.map((item) => ({ ...item, bins: item.bins.slice(firstReading) })) };
+        renderEnergyBalance(cfg, edges.slice(firstReading), sources, visible, result.sourceResolution || 'detailed');
+      }
+    } catch (error) {
+      if (charts.get(id) === cfg && cfg.revision === revision) {
+        cfg.instance.clear();
+        energyWindowMessage(cfg, `Could not load power data. ${error.message}`);
+      }
+    } finally {
+      setPanelBusy(id, false);
+    }
+  }
+
+  function renderLiveEnergy(cfg, readings, now) {
+    cfg.hostEl.dataset.iconSize = cfg.iconSize;
+    cfg.hostEl.dataset.meterLayout = cfg.meterLayout;
+    energyWindowMessage(cfg, readings.length ? '' : 'Choose the shared power series.');
+    if (!readings.length) {
+      setPanelTitleMeta(cfg.id, '');
+      cfg.hostEl.replaceChildren();
+      return;
+    }
+    const symbols = { solar: '☼', grid: '⌁', house: '⌂', generator: '⟳' };
+    const directions = {
+      solar: { supply: 'Generating', use: 'Drawing' },
+      grid: { supply: 'Importing', use: 'Exporting' },
+      battery: { supply: 'Discharging', use: 'Charging' },
+      house: { supply: 'Generating', use: 'Consuming' },
+      generator: { supply: 'Generating', use: 'Drawing' },
+    };
+    const sides = { supply: [], use: [] };
+    const totals = { supply: 0, use: 0 };
+    let freshCount = 0;
+    for (const { role, mapping, kw, timestamp } of readings) {
+      const hasReading = Number.isFinite(timestamp) && Number.isFinite(kw);
+      const age = hasReading ? Math.max(0, now - timestamp) : null;
+      const fresh = age !== null && age < 120000;
+      const [supply, use] = EnergyFlow.directional(role, mapping, Math.max(kw || 0, 0), Math.max(-(kw || 0), 0));
+      const side = supply || use ? (supply > 0 ? 'supply' : 'use') : (role.positiveSupply ? 'supply' : 'use');
+      const power = fresh ? Math.max(supply, use) : 0;
+      if (fresh) {
+        freshCount += 1;
+        totals[side] += power;
+      }
+      sides[side].push({ role, mapping, age, fresh, power });
+    }
+    const peak = Math.max(...Object.values(sides).flat().map((entry) => entry.power), 0.01);
+    const powerLabel = (power) => `${power.toFixed(2)} kW`;
+    const branch = ({ role, mapping, age, fresh, power }, side) => {
+      const description = fresh ? (power ? directions[role.key][side] : 'Idle')
+        : (age === null ? 'No recent reading' : `Last sample ${formatAgeHuman(age)} ago`);
+      const label = role.key === 'house' ? 'House' : (role.key === 'generator' ? 'Generator' : role.label);
+      const strength = power ? 2 + 5 * Math.sqrt(power / peak) : 1;
+      return `<div class="energy-flow-branch${power ? ' active' : ''}" style="--flow-color:${mapping.color};--flow-thickness:${strength}px">
+        <div class="energy-flow-device" title="${htmlEscape(`${mapping.series} · ${description}`)}">
+          <span class="energy-flow-symbol${role.key === 'battery' ? ' energy-flow-battery-symbol' : ''}" aria-hidden="true">${symbols[role.key] ?? ''}</span>
+          <div class="energy-flow-meter">
+            <span class="energy-flow-name"><span class="energy-flow-label">${label}</span><span class="energy-flow-separator" aria-hidden="true"> / </span><span class="energy-flow-status">${description}</span></span>
+            <strong>${fresh ? powerLabel(power) : '—'}</strong>
+          </div>
+        </div>
+        <span class="energy-flow-wire" aria-hidden="true"></span>
+      </div>`;
+    };
+    const flowSide = (side, label) => `<section class="energy-flow-side ${side}" aria-label="${label}">
+      <h3>${label}</h3>
+      <div class="energy-flow-branches">${sides[side].map((entry) => branch(entry, side)).join('')}</div>
+    </section>`;
+    const total = totals.supply + totals.use;
+    const supplyShare = total > 0 ? (100 * totals.supply / total).toFixed(2) : 50;
+    const difference = totals.supply - totals.use;
+    const signedDifference = Math.abs(difference) < 0.005 ? '0.00 kW' : `${difference > 0 ? '+' : '−'}${powerLabel(Math.abs(difference))}`;
+    setPanelTitleMeta(cfg.id, `${freshCount}/${readings.length} meters live`);
+    cfg.hostEl.innerHTML = `<div class="energy-flow-diagram">
+      ${flowSide('supply', 'Supply')}
+      <section class="energy-flow-bus">
+        <div class="energy-flow-bus-label">
+          <span class="energy-flow-symbol energy-flow-bus-symbol" aria-hidden="true"></span>
+          <span class="energy-flow-bus-name"></span>
+        </div>
+        <dl class="energy-flow-totals">
+          <div><dt>Supply</dt><dd>${freshCount ? powerLabel(totals.supply) : '—'}</dd></div>
+          <div><dt>Use</dt><dd>${freshCount ? powerLabel(totals.use) : '—'}</dd></div>
+        </dl>
+        <div class="energy-flow-compare${total ? ' active' : ''}" style="--supply-share:${supplyShare}%" aria-hidden="true"></div>
+        <div class="energy-flow-difference">
+          <span>${freshCount === readings.length ? 'Supply − use' : 'Partial readings'}</span>
+          ${freshCount === readings.length ? `<strong>${signedDifference}</strong>` : ''}
+        </div>
+      </section>
+      ${flowSide('use', 'Use')}
+    </div>`;
+    updateEnergyBus(cfg);
+  }
+
+  async function refreshLiveEnergy() {
+    const windows = Array.from(charts.values()).filter((panel) => panel.kind === 'live-energy');
+    if (!windows.length) return;
+    const profile = energyProfile;
+    const sources = energySourceMappings();
+    const now = nowMs();
+    if (!sources.length) {
+      for (const cfg of windows) renderLiveEnergy(cfg, [], now);
+      return;
+    }
+    if (energyLiveRequest?.profile === profile) return energyLiveRequest.promise;
+    const request = { profile };
+    energyLiveRequest = request;
+    request.promise = (async () => {
+      const params = new URLSearchParams({
+        start: String(now - 600000), end: String(now), minPoints: '1', granularity: 'raw',
+      });
+      for (const { mapping } of sources) params.append('series', mapping.series);
+      try {
+        const result = await apiJson(`/events?${params}`);
+        if (energyProfile !== profile) return;
+        const names = new Map((result.events || [result]).map((item) => [item.series, item.points]));
+        const readings = sources.map((item) => {
+          const point = EnergyFlow.latestPower(names.get(item.mapping.series));
+          return { ...item, kw: point?.power * item.factor, timestamp: point?.timestamp };
+        });
+        for (const cfg of charts.values()) {
+          if (cfg.kind === 'live-energy') renderLiveEnergy(cfg, readings, now);
+        }
+      } catch (error) {
+        if (energyProfile !== profile) return;
+        for (const cfg of charts.values()) {
+          if (cfg.kind !== 'live-energy') continue;
+          cfg.hostEl.replaceChildren();
+          energyWindowMessage(cfg, `Could not load live power. ${error.message}`);
+        }
+      } finally {
+        if (energyLiveRequest === request) energyLiveRequest = null;
+      }
+    })();
+    return request.promise;
+  }
+
+  async function refreshEnergyWindows() {
+    if (!Array.from(charts.values()).some((panel) => panel.kind === 'energy-balance' || panel.kind === 'live-energy')) return;
+    await initializeEnergyProfile();
+    const balances = Array.from(charts.values()).filter((panel) => panel.kind === 'energy-balance');
+    await Promise.all([...balances.map((panel) => refreshEnergyBalance(panel.id)), refreshLiveEnergy()]);
   }
 
   function createStatPanel(id) {
@@ -4843,7 +5387,7 @@
     const c = charts.get(id);
     if (!c) return;
     appendConsoleLine(`panel ${id} removed type=${c.kind || 'unknown'}`);
-    if ((c.kind === 'chart' || c.kind === 'duration' || c.kind === 'heatmap' || c.kind === 'bar' || c.kind === 'solarnoon') && c.instance) {
+    if ((c.kind === 'chart' || c.kind === 'duration' || c.kind === 'heatmap' || c.kind === 'bar' || c.kind === 'solarnoon' || c.kind === 'energy-balance') && c.instance) {
       c.instance.dispose();
     }
     if (consolePanelId === id) {
@@ -4852,6 +5396,10 @@
     }
     grid.removeWidget(c.node);
     charts.delete(id);
+    if (c.kind === 'live-energy' && !Array.from(charts.values()).some((panel) => panel.kind === 'live-energy')) {
+      clearInterval(energyLiveTimer);
+      energyLiveTimer = null;
+    }
     if (c.kind === 'cache-stats' && cacheStatsPanels().length === 0) {
       clearInterval(cacheStatsTimer);
       cacheStatsTimer = null;
@@ -4865,6 +5413,8 @@
   }
 
   function clearAllCharts() {
+    energyProfile = EnergyFlow.normalizeProfile();
+    energyProfileInitialized = false;
     for (const id of Array.from(charts.keys())) {
       removePanel(id);
     }
@@ -4921,7 +5471,7 @@
     const chartList = [];
     for (const c of charts.values()) {
       const nodeInfo = c.node && c.node.gridstackNode ? c.node.gridstackNode : {};
-      if (c.kind === 'cache-stats') {
+      if (['cache-stats', 'energy-balance', 'live-energy'].includes(c.kind)) {
         chartList.push(serializePanelForDashboard(c));
         continue;
       }
@@ -5074,6 +5624,8 @@
     return {
       version: 1,
       charts: chartList,
+      ...(energyProfileInitialized && chartList.some((panel) => panel.type === 'energy-balance' || panel.type === 'live-energy')
+        ? { energyFlows: energyProfile } : {}),
     };
   }
 
@@ -5083,9 +5635,20 @@
     }
 
     clearAllCharts();
+    energyProfile = EnergyFlow.normalizeProfile(dashboard.energyFlows);
+    energyProfileInitialized = !!dashboard.energyFlows;
     const chartDefs = Array.isArray(dashboard.charts) ? dashboard.charts : [];
     for (const ch of chartDefs) {
       if (!ch || typeof ch !== 'object') continue;
+      if (ch.type === 'energy-balance' || ch.type === 'live-energy') {
+        addEnergyWindow(ch.type, {
+          x: Number(ch.x), y: Number(ch.y), w: Number(ch.w), h: Number(ch.h),
+          interval: ch.interval, maxBarWidthPx: ch.maxBarWidthPx, barGapPx: ch.barGapPx,
+          sourceResolution: ch.sourceResolution, iconSize: ch.iconSize, meterLayout: ch.meterLayout,
+          busName: ch.busName, busIcon: ch.busIcon, deferRefresh: true,
+        });
+        continue;
+      }
       if (ch.type === 'cache-stats') {
         createCacheStatsPanel({
           x: Number(ch.x),
@@ -5726,6 +6289,18 @@
   function serializePanelForDashboard(c) {
     if (!c || typeof c !== 'object') return null;
     const nodeInfo = c.node && c.node.gridstackNode ? c.node.gridstackNode : {};
+    if (c.kind === 'energy-balance' || c.kind === 'live-energy') {
+      return {
+        type: c.kind,
+        x: Number(nodeInfo.x || 0),
+        y: Number(nodeInfo.y || 0),
+        w: Number(nodeInfo.w || (c.kind === 'live-energy' ? 6 : 12)),
+        h: Number(nodeInfo.h || 4),
+        ...(c.kind === 'energy-balance'
+          ? { interval: c.interval, maxBarWidthPx: c.maxBarWidthPx, barGapPx: c.barGapPx, sourceResolution: c.sourceResolution }
+          : { iconSize: c.iconSize, meterLayout: c.meterLayout, busName: c.busName, busIcon: c.busIcon }),
+      };
+    }
     if (c.kind === 'cache-stats') {
       return {
         type: 'cache-stats',
@@ -6144,6 +6719,50 @@
     }
   });
 
+  const energyWindowSettingsDialog = document.getElementById('energyWindowSettingsDialog');
+  const energyBusIconSelect = document.getElementById('energyBusIcon');
+  for (const [icon, [label, glyph]] of Object.entries(energyBusIcons)) {
+    energyBusIconSelect.add(new Option(glyph ? `${glyph}  ${label}` : label, icon));
+  }
+  energyBusIconSelect.addEventListener('change', () => {
+    setEnergyBusIcon(document.getElementById('energyBusIconPreview'), energyBusIconSelect.value);
+  });
+  document.getElementById('energyWindowSettingsForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const cfg = charts.get(activeEnergyWindowSettingsId);
+    if (cfg?.kind === 'energy-balance') {
+      cfg.maxBarWidthPx = normalizeBarWidthPx(document.getElementById('energyBarWidth').value);
+      cfg.barGapPx = normalizeBarGapPx(document.getElementById('energyBarGap').value);
+      cfg.sourceResolution = document.getElementById('energySourceResolution').value;
+      refreshEnergyBalance(cfg.id).catch(console.error);
+    } else if (cfg?.kind === 'live-energy') {
+      cfg.iconSize = document.getElementById('energyIconSize').value;
+      cfg.meterLayout = document.getElementById('energyMeterLayout').value;
+      cfg.busName = document.getElementById('energyBusName').value.trim() || defaultEnergyBusName;
+      cfg.busIcon = energyBusIconSelect.value;
+      cfg.hostEl.dataset.iconSize = cfg.iconSize;
+      cfg.hostEl.dataset.meterLayout = cfg.meterLayout;
+      updateEnergyBus(cfg);
+    }
+    energyWindowSettingsDialog.close();
+  });
+  document.getElementById('energyWindowCancel').addEventListener('click', () => energyWindowSettingsDialog.close());
+  document.getElementById('energyWindowRemove').addEventListener('click', () => {
+    const id = activeEnergyWindowSettingsId;
+    energyWindowSettingsDialog.close();
+    removePanel(id);
+  });
+  energyWindowSettingsDialog.addEventListener('close', () => { activeEnergyWindowSettingsId = null; });
+
+  document.getElementById('energySettingsForm').addEventListener('submit', saveEnergySettings);
+  document.getElementById('energySettingsCancel').addEventListener('click', () => {
+    document.getElementById('energySettingsDialog').close();
+  });
+  document.getElementById('energyUnknownSeries').addEventListener('change', () => {
+    const count = renderEnergySeriesChoices();
+    document.getElementById('energySettingsStatus').textContent = count ? '' : 'No matching series in the selected range.';
+  });
+
   if (mqttSettingsColumnsList instanceof HTMLElement) {
     mqttSettingsColumnsList.addEventListener('change', (ev) => {
       const target = ev.target;
@@ -6187,6 +6806,17 @@
       else if (kind === 'solarnoon') addSolarNoon();
       else if (kind === 'console') createConsolePanel();
       else if (kind === 'cache-stats') createCacheStatsPanel();
+      else if (kind === 'energy-balance' || kind === 'live-energy') addEnergyWindow(kind);
+      return;
+    }
+
+    if (target.dataset.action === 'energy-window-settings') {
+      openEnergyWindowSettings(target.dataset.id);
+      return;
+    }
+
+    if (target.dataset.action === 'energy-settings') {
+      openEnergySettings().catch(console.error);
       return;
     }
 
@@ -6377,6 +7007,14 @@
 
   document.addEventListener('change', (ev) => {
     const target = ev.target;
+    if (target instanceof HTMLSelectElement && target.dataset.action === 'energy-interval') {
+      const cfg = charts.get(target.dataset.id);
+      if (cfg?.kind === 'energy-balance') {
+        cfg.interval = target.value;
+        refreshEnergyBalance(cfg.id).catch(console.error);
+      }
+      return;
+    }
     if (!(target instanceof HTMLElement)) return;
     if (target.dataset.action === 'heatmap-series') {
       if (!(target instanceof HTMLSelectElement)) return;
@@ -7501,7 +8139,7 @@
 
   grid.on('resizestop', () => {
     charts.forEach((c) => {
-      if ((c.kind === 'chart' || c.kind === 'duration' || c.kind === 'heatmap' || c.kind === 'bar' || c.kind === 'solarnoon') && c.instance) {
+      if ((c.kind === 'chart' || c.kind === 'duration' || c.kind === 'heatmap' || c.kind === 'bar' || c.kind === 'solarnoon' || c.kind === 'energy-balance') && c.instance) {
         c.instance.resize();
       }
     });
@@ -7511,7 +8149,7 @@
 
   window.addEventListener('resize', () => {
     charts.forEach((c) => {
-      if ((c.kind === 'chart' || c.kind === 'duration' || c.kind === 'heatmap' || c.kind === 'bar' || c.kind === 'solarnoon') && c.instance) {
+      if ((c.kind === 'chart' || c.kind === 'duration' || c.kind === 'heatmap' || c.kind === 'bar' || c.kind === 'solarnoon' || c.kind === 'energy-balance') && c.instance) {
         c.instance.resize();
       }
     });

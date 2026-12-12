@@ -295,6 +295,21 @@ Choose **Add window → Cache stats** to see cache usage, hit rates, sample
 ages, and the time since entries were filled at each resolution.
 **Clear cache** in the window title clears both server caches and refreshes the table.
 
+Add **Energy balance** for signed supply and use history or **Live power flow**
+for current directions and kW. The dashboard preselects recognizable power
+meters and gives each flow a distinct color. Open **Series** in either window to
+edit the meters, their signs, and colors. Both windows use the same mapping,
+saved with the dashboard. The history window supports kW and minute, hourly,
+daily, weekly, monthly, and yearly kWh. Set the maximum bar width and gap in
+the window settings. The chart adds earlier intervals when the selected range
+would leave room for more bars. Its totals are estimates from power samples,
+and the tooltip indicates partial coverage. Auto source resolution uses
+1-minute averages for hourly bars, 5-minute averages for daily bars, and
+15-minute averages for longer bars. Select **Detailed** for one-second
+archives or raw inputs when short direction changes matter. The live
+window's settings also offer five icon sizes, a two-line or three-line layout,
+and a customizable bus name and icon.
+
 Run the Python tests with `make test` and the Rust tests with `cargo test`.
 Rust unit tests live alongside the code in `src/`. Cargo automatically
 discovers Rust integration tests in `tests/`.

@@ -787,3 +787,429 @@ menu {
 .cache-stats-table tbody tr:last-child {
   background: var(--panel-2);
 }
+
+.energy-window-space {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.energy-window-message {
+  padding: 8px 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.energy-balance-view {
+  flex: 1;
+  min-height: 0;
+}
+
+#energyBarSettingsFields[hidden],
+#energyLiveSettingsFields[hidden] {
+  display: none;
+}
+
+.energy-bus-icon-picker {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.energy-live-view {
+  container-type: inline-size;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 5px 7px;
+  background:
+    linear-gradient(90deg, #25334542 1px, transparent 1px) 0 0 / 18px 18px,
+    linear-gradient(#25334542 1px, transparent 1px) 0 0 / 18px 18px,
+    radial-gradient(ellipse at center, #202b3d, #131923 80%);
+}
+
+.energy-live-view:empty {
+  padding: 0;
+}
+
+.energy-flow-diagram {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(118px, 26%, 190px) minmax(0, 1fr);
+  align-items: stretch;
+}
+
+.energy-flow-side {
+  display: grid;
+  align-content: center;
+  min-width: 0;
+}
+
+.energy-flow-side h3 {
+  margin: 0 0 3px;
+  color: #b6c8dd;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.energy-flow-side.use h3 {
+  text-align: right;
+}
+
+.energy-flow-branches {
+  display: grid;
+  gap: 4px;
+}
+
+.energy-flow-branch {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(18px, 16%, 64px);
+  align-items: center;
+}
+
+.energy-flow-side.use .energy-flow-branch {
+  grid-template-columns: clamp(18px, 16%, 64px) minmax(0, 1fr);
+}
+
+.energy-flow-side.use .energy-flow-device {
+  order: 2;
+}
+
+.energy-flow-device {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-inline-start: 4px solid var(--flow-color);
+  border-radius: 6px;
+  background: #19212d;
+}
+
+.energy-flow-side.use .energy-flow-device {
+  border-inline-start: 1px solid var(--border);
+  border-inline-end: 4px solid var(--flow-color);
+}
+
+.energy-flow-symbol {
+  display: grid;
+  place-items: center;
+  width: var(--flow-icon-box, 23px);
+  height: var(--flow-icon-box, 23px);
+  border-radius: 5px;
+  background: #28374a;
+  color: var(--flow-color);
+  font-size: var(--flow-icon-font, 21px);
+  line-height: 1;
+}
+
+.energy-flow-battery-symbol {
+  position: relative;
+}
+
+.energy-flow-battery-symbol::before,
+.energy-flow-battery-symbol::after {
+  content: '';
+  position: absolute;
+}
+
+.energy-flow-battery-symbol::before {
+  inset: 26% 20% 26% 12%;
+  border: max(1px, 0.075em) solid currentColor;
+  border-radius: 2px;
+}
+
+.energy-flow-battery-symbol::after {
+  inset: 39% 10% 39% 80%;
+  border-radius: 0 1px 1px 0;
+  background: currentColor;
+}
+
+.energy-live-view[data-icon-size="small"] {
+  --flow-icon-box: 18px;
+  --flow-icon-font: 16px;
+}
+
+.energy-live-view[data-icon-size="large"] {
+  --flow-icon-box: 30px;
+  --flow-icon-font: 28px;
+}
+
+.energy-live-view[data-icon-size="extra-large"] {
+  --flow-icon-box: 36px;
+  --flow-icon-font: 34px;
+}
+
+.energy-live-view[data-icon-size="huge"] {
+  --flow-icon-box: 44px;
+  --flow-icon-font: 42px;
+}
+
+.energy-flow-meter {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.energy-flow-name {
+  font-size: 11px;
+  color: #c1ccda;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.energy-flow-separator,
+.energy-flow-status {
+  color: var(--muted);
+}
+
+.energy-live-view[data-meter-layout="three"] .energy-flow-name {
+  display: contents;
+}
+
+.energy-live-view[data-meter-layout="three"] .energy-flow-separator {
+  display: none;
+}
+
+.energy-live-view[data-meter-layout="three"] .energy-flow-status {
+  grid-row: 3;
+}
+
+.energy-live-view[data-meter-layout="three"] :is(.energy-flow-label, .energy-flow-status) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.energy-flow-meter strong {
+  color: var(--text);
+  font-size: 15px;
+}
+
+.energy-flow-wire {
+  position: relative;
+  height: var(--flow-thickness);
+  background: #53617a;
+}
+
+.energy-flow-branch.active .energy-flow-wire {
+  color: var(--flow-color);
+  background: #36475c;
+}
+
+.energy-flow-branch.active .energy-flow-wire::before {
+  --flow-dash-period: 13px;
+  content: '';
+  position: absolute;
+  inset: -4px 8px -4px 0;
+  /* Repeat one full pulse so the glow stays even along wires of any length. */
+  background:
+    radial-gradient(ellipse 6px 50% at center,
+      color-mix(in srgb, white 80%, currentColor) 0 15%,
+      currentColor 36%,
+      color-mix(in srgb, currentColor 50%, transparent) 54%,
+      transparent 100%)
+    0 0 / var(--flow-dash-period) 100% repeat-x;
+  animation: energy-flow-motion 0.85s linear infinite;
+}
+
+.energy-flow-branch.active .energy-flow-wire::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  top: 50%;
+  border-block: 4px solid transparent;
+  border-inline-start: 5px solid currentColor;
+  transform: translateY(-50%);
+}
+
+@keyframes energy-flow-motion {
+  from { background-position: 0 0; }
+  to { background-position: var(--flow-dash-period) 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .energy-flow-branch.active .energy-flow-wire::before {
+    animation: none;
+  }
+}
+
+.energy-flow-bus {
+  display: grid;
+  align-content: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border: 1px solid #53677f;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #25384f, #172432);
+  box-shadow: 0 4px 18px #09111c80;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.energy-flow-bus-label {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.energy-flow-bus-symbol {
+  --flow-color: #b4d7ff;
+  position: relative;
+}
+
+.energy-flow-bus-symbol[data-bus-icon="busbar"]::before,
+.energy-flow-bus-symbol[data-bus-icon="busbar"]::after {
+  content: '';
+  position: absolute;
+  background: currentColor;
+  border-radius: 2px;
+}
+
+/* A vertical busbar with three horizontal taps. */
+.energy-flow-bus-symbol[data-bus-icon="busbar"]::before {
+  width: max(2px, 0.1em);
+  height: 80%;
+}
+
+.energy-flow-bus-symbol[data-bus-icon="busbar"]::after {
+  width: 72%;
+  height: max(1px, 0.065em);
+  box-shadow: 0 -0.26em currentColor, 0 0.26em currentColor;
+}
+
+.energy-flow-totals {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+}
+
+.energy-flow-totals div {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  font-size: 12px;
+}
+
+.energy-flow-totals dt,
+.energy-flow-difference span {
+  color: #bac9dc;
+}
+
+.energy-flow-totals dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.energy-flow-compare {
+  height: 4px;
+  border-radius: 3px;
+  background: #4a5870;
+}
+
+.energy-flow-compare.active {
+  background: linear-gradient(to right, #78c8ae 0 var(--supply-share), #f2ad78 var(--supply-share) 100%);
+}
+
+.energy-flow-difference {
+  display: grid;
+  gap: 2px;
+  font-size: 11px;
+}
+
+@container (max-width: 390px) {
+  .energy-flow-diagram {
+    grid-template-columns: 1fr;
+    align-content: start;
+    gap: 10px;
+  }
+
+  .energy-flow-side.use h3 {
+    text-align: left;
+  }
+
+  .energy-flow-branches {
+    grid-template-columns: repeat(auto-fit, minmax(min(103px, 100%), 1fr));
+  }
+
+  .energy-flow-branch,
+  .energy-flow-side.use .energy-flow-branch {
+    grid-template-columns: 1fr;
+  }
+
+  .energy-flow-side.use .energy-flow-device {
+    order: initial;
+  }
+
+  .energy-flow-wire {
+    display: none;
+  }
+
+  .energy-flow-bus {
+    grid-template-columns: minmax(0, auto) minmax(0, 1fr) minmax(0, auto);
+    align-items: center;
+  }
+
+  .energy-flow-compare {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
+
+.energy-settings-rows {
+  display: grid;
+  gap: 6px;
+}
+
+.energy-settings-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--border);
+}
+
+.energy-settings-row label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.energy-settings-row input {
+  width: 100%;
+  min-width: 0;
+}
+
+.energy-settings-note {
+  margin: 6px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+@media (max-width: 540px) {
+  .energy-settings-row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .energy-settings-row label:first-of-type {
+    grid-column: 1 / -1;
+  }
+}
+
+.energy-settings-row select {
+  max-width: 100%;
+  min-width: 0;
+}
