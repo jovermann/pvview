@@ -300,15 +300,25 @@ for current directions and kW. The dashboard preselects recognizable power
 meters and gives each flow a distinct color. Open **Series** in either window to
 edit the meters, their signs, and colors. Both windows use the same mapping,
 saved with the dashboard. The history window supports kW and minute, hourly,
-daily, weekly, monthly, and yearly kWh. Set the maximum bar width and gap in
-the window settings. The chart adds earlier intervals when the selected range
+daily, weekly, monthly, and yearly kWh. Set the minimum and maximum bar width
+and gap in the window settings. The minimum defaults to 4 px. When the bars
+do not all fit, use the slider beneath the chart to see earlier intervals.
+The chart adds earlier intervals when the selected range
 would leave room for more bars. Its totals are estimates from power samples,
 and the tooltip indicates partial coverage. Auto source resolution uses
 1-minute averages for hourly bars, 5-minute averages for daily bars, and
 15-minute averages for longer bars. Select **Detailed** for one-second
 archives or raw inputs when short direction changes matter. The live
 window's settings also offer five icon sizes, a two-line or three-line layout,
-and a customizable bus name and icon.
+and a customizable bus name and icon. Use **Device placement** to set which
+side of the bus each device stays on. Arrows and pulses follow the measured
+direction of power flow. The header's chart range controls the small meter
+charts. They show the last 15 minutes by default and can follow the dashboard's
+global range or be turned off.
+
+Use **Move Window** or **Copy Window** in a window's settings to send it to
+another saved dashboard with its current settings and grid size. Moving also
+saves the source dashboard's updated layout.
 
 Run the Python tests with `make test` and the Rust tests with `cargo test`.
 Rust unit tests live alongside the code in `src/`. Cargo automatically

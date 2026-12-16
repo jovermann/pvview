@@ -687,6 +687,20 @@ menu {
   padding: 0;
 }
 
+menu:has([data-window-transfer]) {
+  flex-wrap: wrap;
+}
+
+#windowTransferNote,
+#windowTransferError {
+  margin: 0;
+  font-size: 13px;
+}
+
+#windowTransferNote {
+  color: var(--muted);
+}
+
 .menu-left {
   margin-right: auto;
 }
@@ -818,8 +832,14 @@ menu {
   gap: 6px;
 }
 
+.energy-device-sides {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--border);
+}
+
 .energy-live-view {
-  container-type: inline-size;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -838,25 +858,14 @@ menu {
   display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(118px, 26%, 190px) minmax(0, 1fr);
   align-items: stretch;
+  /* Keep the bus between the devices in narrow, scrollable panels. */
+  min-width: 390px;
 }
 
 .energy-flow-side {
   display: grid;
   align-content: center;
   min-width: 0;
-}
-
-.energy-flow-side h3 {
-  margin: 0 0 3px;
-  color: #b6c8dd;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.energy-flow-side.use h3 {
-  text-align: right;
 }
 
 .energy-flow-branches {
@@ -870,12 +879,17 @@ menu {
   align-items: center;
 }
 
-.energy-flow-side.use .energy-flow-branch {
+.energy-flow-side.right .energy-flow-branch {
   grid-template-columns: clamp(18px, 16%, 64px) minmax(0, 1fr);
 }
 
-.energy-flow-side.use .energy-flow-device {
+.energy-flow-side.right .energy-flow-device {
   order: 2;
+}
+
+.energy-flow-device,
+.energy-flow-bus {
+  background: #19212d;
 }
 
 .energy-flow-device {
@@ -887,10 +901,27 @@ menu {
   border: 1px solid var(--border);
   border-inline-start: 4px solid var(--flow-color);
   border-radius: 6px;
-  background: #19212d;
 }
 
-.energy-flow-side.use .energy-flow-device {
+.has-live-charts .energy-flow-diagram {
+  min-width: 490px;
+}
+
+.has-live-charts .energy-flow-device {
+  grid-template-columns: auto minmax(0, 1fr) minmax(32px, 0.9fr);
+}
+
+.energy-flow-chart {
+  display: block;
+  contain: size;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  align-self: stretch;
+}
+
+.energy-flow-side.right .energy-flow-device {
   border-inline-start: 1px solid var(--border);
   border-inline-end: 4px solid var(--flow-color);
 }
@@ -918,15 +949,31 @@ menu {
 }
 
 .energy-flow-battery-symbol::before {
-  inset: 26% 20% 26% 12%;
-  border: max(1px, 0.075em) solid currentColor;
+  inset: 22% 12% 22% 5%;
+  border: max(1px, 0.05em) solid currentColor;
   border-radius: 2px;
 }
 
 .energy-flow-battery-symbol::after {
-  inset: 39% 10% 39% 80%;
+  inset: 39% 4% 39% 88%;
   border-radius: 0 1px 1px 0;
   background: currentColor;
+}
+
+.energy-flow-charge {
+  position: absolute;
+  inset: 22% 12% 22% 5%;
+  display: grid;
+  place-items: center;
+  font-size: calc(var(--flow-icon-font, 21px) * 0.32);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.energy-flow-generator-symbol::before {
+  content: '⟳';
+  /* The glyph sits below the middle of its line box. */
+  transform: translateY(-0.09em);
 }
 
 .energy-live-view[data-icon-size="small"] {
@@ -1005,18 +1052,24 @@ menu {
 
 .energy-flow-branch.active .energy-flow-wire::before {
   --flow-dash-period: 13px;
+  --flow-pulse-margin: 4px;
   content: '';
   position: absolute;
-  inset: -4px 8px -4px 0;
+  inset: calc(-1 * var(--flow-pulse-margin)) 8px calc(-1 * var(--flow-pulse-margin)) 0;
   /* Repeat one full pulse so the glow stays even along wires of any length. */
   background:
-    radial-gradient(ellipse 6px 50% at center,
+    radial-gradient(ellipse var(--flow-pulse-radius, 6px) 50% at center,
       color-mix(in srgb, white 80%, currentColor) 0 15%,
       currentColor 36%,
       color-mix(in srgb, currentColor 50%, transparent) 54%,
       transparent 100%)
     0 0 / var(--flow-dash-period) 100% repeat-x;
   animation: energy-flow-motion 0.85s linear infinite;
+}
+
+.energy-flow-branch.low-power .energy-flow-wire::before {
+  --flow-pulse-margin: 1px;
+  --flow-pulse-radius: 2px;
 }
 
 .energy-flow-branch.active .energy-flow-wire::after {
@@ -1027,6 +1080,22 @@ menu {
   border-block: 4px solid transparent;
   border-inline-start: 5px solid currentColor;
   transform: translateY(-50%);
+}
+
+.energy-flow-branch.low-power .energy-flow-wire::after {
+  border-block-width: 2px;
+  border-inline-start-width: 3px;
+}
+
+.energy-flow-branch.active[data-direction="left"] .energy-flow-wire::before {
+  inset-inline: 8px 0;
+  animation-direction: reverse;
+}
+
+.energy-flow-branch.active[data-direction="left"] .energy-flow-wire::after {
+  right: auto;
+  left: 0;
+  transform: translateY(-50%) rotate(180deg);
 }
 
 @keyframes energy-flow-motion {
@@ -1047,7 +1116,6 @@ menu {
   padding: 6px 8px;
   border: 1px solid #53677f;
   border-radius: 9px;
-  background: linear-gradient(135deg, #25384f, #172432);
   box-shadow: 0 4px 18px #09111c80;
   text-align: center;
   font-variant-numeric: tabular-nums;
@@ -1125,45 +1193,6 @@ menu {
   display: grid;
   gap: 2px;
   font-size: 11px;
-}
-
-@container (max-width: 390px) {
-  .energy-flow-diagram {
-    grid-template-columns: 1fr;
-    align-content: start;
-    gap: 10px;
-  }
-
-  .energy-flow-side.use h3 {
-    text-align: left;
-  }
-
-  .energy-flow-branches {
-    grid-template-columns: repeat(auto-fit, minmax(min(103px, 100%), 1fr));
-  }
-
-  .energy-flow-branch,
-  .energy-flow-side.use .energy-flow-branch {
-    grid-template-columns: 1fr;
-  }
-
-  .energy-flow-side.use .energy-flow-device {
-    order: initial;
-  }
-
-  .energy-flow-wire {
-    display: none;
-  }
-
-  .energy-flow-bus {
-    grid-template-columns: minmax(0, auto) minmax(0, 1fr) minmax(0, auto);
-    align-items: center;
-  }
-
-  .energy-flow-compare {
-    grid-column: 1 / -1;
-    grid-row: 2;
-  }
 }
 
 .energy-settings-rows {

@@ -172,11 +172,11 @@ const EnergyFlow = (() => {
     return '15m';
   }
 
-  function balanceBars(plotWidth, count, maxWidth, gap) {
-    const spacing = Math.min(plotWidth / count, maxWidth + gap);
-    // For dense ranges, preserve the gap as far as the available space permits.
-    const width = Math.min(maxWidth, Math.max(Math.min(spacing, 1), spacing - gap));
-    return { width, leftPadding: Math.max(0, plotWidth - spacing * count) };
+  function balanceBars(plotWidth, count, minWidth, maxWidth, gap) {
+    const visibleCount = Math.min(count, Math.max(1, Math.floor(plotWidth / (minWidth + gap))));
+    const spacing = Math.min(plotWidth / visibleCount, maxWidth + gap);
+    const width = Math.max(minWidth, spacing - gap);
+    return { width, visibleCount, leftPadding: Math.max(0, plotWidth - spacing * visibleCount) };
   }
 
   return { hour, roles, intervals, powerUnits, normalizeProfile, inferUnit, suggestProfile, directional, latestPower, boundaries, balanceBoundaries, balanceBars, sourceResolution };

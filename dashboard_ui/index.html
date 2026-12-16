@@ -182,7 +182,8 @@
       <div id="chartSettingsSeriesList" class="series-list"></div>
       <menu>
         <button id="removeChartSettings" type="button" class="btn danger menu-left">Remove Chart</button>
-        <button id="moveChartSettings" type="button" class="btn">Move Window</button>
+        <button type="button" class="btn" data-window-transfer="move">Move Window</button>
+        <button type="button" class="btn" data-window-transfer="copy">Copy Window</button>
         <button id="cancelChartSettings" type="button" class="btn">Cancel</button>
         <button id="saveChartSettings" value="default" class="btn accent">Save</button>
       </menu>
@@ -203,7 +204,8 @@
       <div id="statSettingsSeriesList" class="series-list"></div>
       <menu>
         <button id="removeStatSettings" type="button" class="btn danger menu-left">Remove Window</button>
-        <button id="moveStatSettings" type="button" class="btn">Move Window</button>
+        <button type="button" class="btn" data-window-transfer="move">Move Window</button>
+        <button type="button" class="btn" data-window-transfer="copy">Copy Window</button>
         <button id="cancelStatSettings" type="button" class="btn">Cancel</button>
         <button id="saveStatSettings" value="default" class="btn accent">Save</button>
       </menu>
@@ -224,7 +226,8 @@
       <div id="heatmapSettingsSeriesList" class="series-list"></div>
       <menu>
         <button id="removeHeatmapSettings" type="button" class="btn danger menu-left">Remove Window</button>
-        <button id="moveHeatmapSettings" type="button" class="btn">Move Window</button>
+        <button type="button" class="btn" data-window-transfer="move">Move Window</button>
+        <button type="button" class="btn" data-window-transfer="copy">Copy Window</button>
         <button id="cancelHeatmapSettings" type="button" class="btn">Cancel</button>
         <button id="saveHeatmapSettings" value="default" class="btn accent">Save</button>
       </menu>
@@ -251,7 +254,8 @@
       <div id="barSettingsSeriesList" class="series-list"></div>
       <menu>
         <button id="removeBarSettings" type="button" class="btn danger menu-left">Remove Window</button>
-        <button id="moveBarSettings" type="button" class="btn">Move Window</button>
+        <button type="button" class="btn" data-window-transfer="move">Move Window</button>
+        <button type="button" class="btn" data-window-transfer="copy">Copy Window</button>
         <button id="cancelBarSettings" type="button" class="btn">Cancel</button>
         <button id="saveBarSettings" value="default" class="btn accent">Save</button>
       </menu>
@@ -282,7 +286,8 @@
       <div id="mqttSettingsColumnsList" class="series-list"></div>
       <menu>
         <button id="removeMqttSettings" type="button" class="btn danger menu-left">Remove Window</button>
-        <button id="moveMqttSettings" type="button" class="btn">Move Window</button>
+        <button type="button" class="btn" data-window-transfer="move">Move Window</button>
+        <button type="button" class="btn" data-window-transfer="copy">Copy Window</button>
         <button id="cancelMqttSettings" type="button" class="btn">Cancel</button>
         <button id="saveMqttSettings" value="default" class="btn accent">Save</button>
       </menu>
@@ -305,23 +310,37 @@
       </div>
       <menu>
         <button id="removeConsoleSettings" type="button" class="btn danger menu-left">Remove Window</button>
-        <button id="moveConsoleSettings" type="button" class="btn">Move Window</button>
+        <button type="button" class="btn" data-window-transfer="move">Move Window</button>
+        <button type="button" class="btn" data-window-transfer="copy">Copy Window</button>
         <button id="cancelConsoleSettings" type="button" class="btn">Cancel</button>
         <button id="saveConsoleSettings" value="default" class="btn accent">Save</button>
       </menu>
     </form>
   </dialog>
 
-  <dialog id="moveWindowDialog" class="modal">
-    <form method="dialog" class="modal-content" id="moveWindowForm">
-      <h2>Move Window</h2>
-      <div class="settings-grid">
-        <div class="settings-label">Target Dashboard</div>
-        <div><select id="moveWindowTarget"></select></div>
-      </div>
+  <dialog id="cacheStatsSettingsDialog" class="modal">
+    <form method="dialog" class="modal-content">
+      <h2>Cache Stats Settings</h2>
       <menu>
-        <button id="cancelMoveWindow" type="button" class="btn">Cancel</button>
-        <button id="confirmMoveWindow" value="default" class="btn accent">Move</button>
+        <button type="button" class="btn" data-window-transfer="move">Move Window</button>
+        <button type="button" class="btn" data-window-transfer="copy">Copy Window</button>
+        <button class="btn">Cancel</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="windowTransferDialog" class="modal" aria-labelledby="windowTransferTitle">
+    <form method="dialog" class="modal-content" id="windowTransferForm">
+      <h2 id="windowTransferTitle">Move Window</h2>
+      <div class="settings-grid">
+        <label for="windowTransferTarget">Target Dashboard</label>
+        <div><select id="windowTransferTarget" required></select></div>
+      </div>
+      <p id="windowTransferNote" hidden>Moving a window also saves the current dashboard layout.</p>
+      <p id="windowTransferError" role="alert" hidden></p>
+      <menu>
+        <button id="cancelWindowTransfer" type="button" class="btn">Cancel</button>
+        <button id="confirmWindowTransfer" type="submit" class="btn accent">Move</button>
       </menu>
     </form>
   </dialog>
@@ -447,6 +466,8 @@
     <form id="energyWindowSettingsForm" method="dialog" class="modal-content">
       <h2 id="energyWindowSettingsTitle">Energy balance settings</h2>
       <div id="energyBarSettingsFields" class="settings-grid">
+        <label for="energyMinBarWidth">Min bar width (px)</label>
+        <div><input id="energyMinBarWidth" type="number" min="1" max="40" step="1" required /></div>
         <label for="energyBarWidth">Max bar width (px)</label>
         <div><input id="energyBarWidth" type="number" min="1" max="40" step="1" required /></div>
         <label for="energyBarGap">Gap between bars (px)</label>
@@ -490,9 +511,14 @@
           <select id="energyBusIcon"></select>
           <span id="energyBusIconPreview" class="energy-flow-symbol energy-flow-bus-symbol" aria-hidden="true"></span>
         </div>
+        <fieldset id="energyDeviceSides" class="settings-grid energy-device-sides">
+          <legend>Device placement</legend>
+        </fieldset>
       </div>
       <menu>
         <button id="energyWindowRemove" type="button" class="btn danger menu-left">Remove Window</button>
+        <button type="button" class="btn" data-window-transfer="move">Move Window</button>
+        <button type="button" class="btn" data-window-transfer="copy">Copy Window</button>
         <button id="energyWindowCancel" type="button" class="btn">Cancel</button>
         <button id="energyWindowSave" type="submit" class="btn accent">Save</button>
       </menu>

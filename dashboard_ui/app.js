@@ -99,8 +99,9 @@
   const consoleSettingsDialog = document.getElementById('consoleSettingsDialog');
   const consoleSettingsName = document.getElementById('consoleSettingsName');
   const consoleSettingsApi = document.getElementById('consoleSettingsApi');
-  const moveWindowDialog = document.getElementById('moveWindowDialog');
-  const moveWindowTarget = document.getElementById('moveWindowTarget');
+  const cacheStatsSettingsDialog = document.getElementById('cacheStatsSettingsDialog');
+  const windowTransferDialog = document.getElementById('windowTransferDialog');
+  const windowTransferTarget = document.getElementById('windowTransferTarget');
   const mqttTransferDialog = document.getElementById('mqttTransferDialog');
   const mqttTransferVariant = document.getElementById('mqttTransferVariant');
   const mqttTransferTarget = document.getElementById('mqttTransferTarget');
@@ -122,7 +123,8 @@
   let activeColumnsStatId = null;
   let activeSettingsMqttId = null;
   let activeSettingsConsoleId = null;
-  let activeMoveWindowId = null;
+  let activeWindowTransfer = null;
+  let activeCacheStatsSettingsId = null;
   let mqttSettingsColumnsDraft = [];
   let mqttSettingsColumnsSelection = null;
   let mqttSettingsColumnsFilter = '';
@@ -1984,6 +1986,7 @@
         </div>
         <div class="panel-actions">
           <button class="icon-btn cache-stats-clear" data-action="cache-stats-clear" ${cacheStatsClearing ? 'disabled' : ''}>Clear cache</button>
+          <button type="button" class="settings-gadget" data-action="cache-stats-settings" data-id="${id}" title="Settings" aria-label="Window settings">⚙️</button>
           <button class="icon-btn danger" data-action="remove-panel" data-id="${id}">Remove</button>
         </div>
       </div>
@@ -2277,6 +2280,27 @@
     sun: ['Sun', '☼'],
   };
   const defaultEnergyBusName = 'Electrical bus';
+  const liveChartRanges = {
+    off: ['Charts off'],
+    global: ['Global range'],
+    '5m': ['Last 5 min', 300000],
+    '15m': ['Last 15 min', 900000],
+    '1h': ['Last hour', 3600000],
+    '6h': ['Last 6 hours', 21600000],
+    '24h': ['Last 24 hours', 86400000],
+  };
+  const liveChartRequests = new Map();
+  const defaultEnergyDeviceSides = {
+    solar: 'left', grid: 'left', battery: 'left', house: 'right', generator: 'left',
+  };
+  const energyDeviceSides = document.getElementById('energyDeviceSides');
+  for (const { key, label } of EnergyFlow.roles) {
+    energyDeviceSides.insertAdjacentHTML('beforeend', `
+      <label for="energyDeviceSide-${key}">${label}</label>
+      <div><select id="energyDeviceSide-${key}" data-role="${key}">
+        <option value="left">Left</option><option value="right">Right</option>
+      </select></div>`);
+  }
 
   function setEnergyBusIcon(element, icon) {
     element.dataset.busIcon = icon;
@@ -2307,12 +2331,18 @@
       document.getElementById('energyBusName').value = cfg.busName;
       document.getElementById('energyBusIcon').value = cfg.busIcon;
       setEnergyBusIcon(document.getElementById('energyBusIconPreview'), cfg.busIcon);
+      for (const select of energyDeviceSides.querySelectorAll('select')) {
+        select.value = cfg.deviceSides[select.dataset.role];
+      }
     }
-    for (const [field, value] of [['energyBarWidth', cfg.maxBarWidthPx], ['energyBarGap', cfg.barGapPx]]) {
+    for (const [field, value] of [
+      ['energyMinBarWidth', cfg.minBarWidthPx], ['energyBarWidth', cfg.maxBarWidthPx], ['energyBarGap', cfg.barGapPx],
+    ]) {
       const input = document.getElementById(field);
       input.disabled = !balance;
       if (balance) input.value = value;
     }
+    if (balance) document.getElementById('energyMinBarWidth').max = cfg.maxBarWidthPx;
     document.getElementById('energyWindowSettingsDialog').showModal();
   }
 
@@ -2335,6 +2365,7 @@
     panel.className = 'panel';
     const title = live ? 'Live power flow' : 'Energy balance';
     const interval = Object.hasOwn(EnergyFlow.intervals, options.interval) ? options.interval : 'hour';
+    const chartRange = Object.hasOwn(liveChartRanges, options.chartRange) ? options.chartRange : '15m';
     panel.innerHTML = `
       <div class="panel-header">
         <div class="panel-title-wrap">
@@ -2343,9 +2374,14 @@
         </div>
         <div class="panel-actions">
           <span class="panel-spinner" id="spinner-${id}" aria-hidden="true"></span>
-          ${live ? '' : `<select class="heatmap-series-select" aria-label="Energy balance interval" title="Interval" data-action="energy-interval" data-id="${id}">
-            ${Object.entries(EnergyFlow.intervals).map(([key, label]) => `<option value="${key}">${label}</option>`).join('')}
-          </select>`}
+          ${live ? `
+            <select class="heatmap-series-select" aria-label="Live power chart range" title="Meter chart range" data-action="live-chart-range" data-id="${id}">
+              ${Object.entries(liveChartRanges).map(([key, [label]]) => `<option value="${key}">${label}</option>`).join('')}
+            </select>` : `
+            <select class="heatmap-series-select" aria-label="Energy balance interval" title="Interval" data-action="energy-interval" data-id="${id}">
+              ${Object.entries(EnergyFlow.intervals).map(([key, label]) => `<option value="${key}">${label}</option>`).join('')}
+            </select>
+            <button type="button" class="icon-btn" data-action="energy-enable-all" data-id="${id}">Enable All</button>`}
           <button type="button" class="icon-btn" data-action="energy-settings" title="Configure shared power series">Series</button>
           <button type="button" class="settings-gadget" data-action="energy-window-settings" data-id="${id}" title="Settings" aria-label="Window settings">⚙️</button>
         </div>
@@ -2356,19 +2392,35 @@
       </div>`;
     node.querySelector('.grid-stack-item-content').appendChild(panel);
     const select = panel.querySelector('select');
-    if (select) select.value = interval;
+    select.value = live ? chartRange : interval;
     const hostEl = panel.querySelector(live ? '.energy-live-view' : '.energy-balance-view');
     const instance = live ? null : echarts.init(hostEl, null, { renderer: 'canvas' });
     const busName = typeof options.busName === 'string' ? options.busName.trim().slice(0, 60) : '';
+    const disabledFlows = new Set(Array.isArray(options.disabledFlows) ? options.disabledFlows : []);
+    const maxBarWidthPx = normalizeBarWidthPx(options.maxBarWidthPx ?? 24);
+    const deviceSides = Object.fromEntries(Object.entries(defaultEnergyDeviceSides).map(([role, fallback]) => {
+      const side = options.deviceSides?.[role];
+      return [role, side === 'left' || side === 'right' ? side : fallback];
+    }));
     charts.set(id, {
-      id, kind, node, panel, hostEl, instance, interval, revision: 0,
-      maxBarWidthPx: normalizeBarWidthPx(options.maxBarWidthPx ?? 24),
+      id, kind, node, panel, hostEl, instance, interval, chartRange, disabledFlows, deviceSides, revision: 0,
+      maxBarWidthPx,
+      minBarWidthPx: Math.min(maxBarWidthPx, normalizeBarWidthPx(options.minBarWidthPx ?? 4)),
       barGapPx: normalizeBarGapPx(options.barGapPx ?? 6),
       sourceResolution: ['auto', 'detailed', '1m', '5m', '15m'].includes(options.sourceResolution) ? options.sourceResolution : 'auto',
       iconSize: ['small', 'medium', 'large', 'extra-large', 'huge'].includes(options.iconSize) ? options.iconSize : 'medium',
       meterLayout: options.meterLayout === 'three' ? 'three' : 'two',
       busName: busName || defaultEnergyBusName,
       busIcon: Object.hasOwn(energyBusIcons, options.busIcon) ? options.busIcon : 'busbar',
+    });
+    if (live) {
+      const cfg = charts.get(id);
+      cfg.liveChartObserver = new ResizeObserver(() => drawLiveCharts(cfg));
+      cfg.liveChartObserver.observe(hostEl);
+    }
+    instance?.on('legendselectchanged', ({ name, selected }) => {
+      if (selected[name]) disabledFlows.delete(name);
+      else disabledFlows.add(name);
     });
     if (!options.deferRefresh) {
       requestAnimationFrame(() => {
@@ -2402,14 +2454,54 @@
     status.hidden = !message;
   }
 
+  const shortEnergyLegendNames = {
+    'Grid import': 'Grid imp',
+    'Grid export': 'Grid exp',
+    'Battery discharge': 'Bat dis',
+    'Battery charge': 'Bat chg',
+    'House generation': 'House gen',
+    'Other generation': 'Other gen',
+    'Generator draw': 'Gen draw',
+  };
+  const energyBalanceLegendBottomGap = 3;
+
+  function energyBalanceLegend(cfg, names, position) {
+    const fontSize = 12;
+    const fontFamily = 'sans-serif';
+    const itemWidth = 25;
+    const itemGap = 10;
+    const padding = 5;
+    const text = document.createElement('canvas').getContext('2d');
+    text.font = `${fontSize}px ${fontFamily}`;
+    const labelWidth = names.reduce((sum, name) => sum + Math.ceil(text.measureText(name).width), 0);
+    // ECharts places the text 5 px after each marker.
+    const fullWidth = 2 * padding + names.length * (itemWidth + 5) + Math.max(0, names.length - 1) * itemGap + labelWidth;
+    const compact = fullWidth > cfg.hostEl.clientWidth;
+    return {
+      type: 'scroll', itemWidth, itemGap, padding: position === 'bottom' ? [0, padding] : padding,
+      [position]: position === 'bottom' ? energyBalanceLegendBottomGap : 0,
+      data: names,
+      textStyle: { color: '#b8c5d5', fontSize, fontFamily },
+      inactiveColor: '#59616b',
+      inactiveBorderColor: '#59616b',
+      selected: Object.fromEntries([...cfg.disabledFlows].map((name) => [name, false])),
+      ...(compact ? {
+        formatter: (name) => shortEnergyLegendNames[name] ?? name,
+        tooltip: { show: true, formatter: ({ name }) => htmlEscape(name) },
+      } : {}),
+    };
+  }
+
   function renderEnergyBalance(cfg, edges, sources, result, resolution) {
     const byName = new Map(result.series.map((item) => [item.series, item.bins]));
     const power = cfg.interval === 'power';
     const unit = power ? 'kW' : 'kWh';
     const count = edges.length - 1;
-    const bars = EnergyFlow.balanceBars(energyBalancePlotWidth(cfg), count, cfg.maxBarWidthPx, cfg.barGapPx);
+    const bars = EnergyFlow.balanceBars(energyBalancePlotWidth(cfg), count, cfg.minBarWidthPx, cfg.maxBarWidthPx, cfg.barGapPx);
+    const scrollable = bars.visibleCount < count;
     const coverage = Array.from({ length: count }, () => 1);
     const stacks = [];
+    const legendNames = { supply: [], use: [] };
     let hasData = false;
     for (const { role, mapping, factor } of sources) {
       const supply = [];
@@ -2430,17 +2522,24 @@
         supply.push(into * scale);
         use.push(-out * scale);
       }
-      for (const [name, data, opacity] of [[role.supply, supply, 1], [role.use, use, 0.65]]) {
+      for (const [flow, data, opposite] of [['supply', supply, use], ['use', use, supply]]) {
         const active = data.some((value) => value !== null && value !== 0);
-        const idle = (opacity === 1 ? use : supply).every((value) => !value);
-        const primary = role.positiveSupply ? opacity === 1 : opacity !== 1;
+        const idle = opposite.every((value) => !value);
+        const primary = role.positiveSupply === (flow === 'supply');
         if (!active && !(primary && idle && data.some((value) => value === 0))) continue;
+        const name = role[flow];
+        const opacity = flow === 'supply' ? 1 : 0.65;
+        legendNames[flow].push(name);
         stacks.push({ name, data, type: 'bar', stack: 'flows', stackStrategy: 'samesign', barWidth: bars.width, itemStyle: { color: mapping.color, opacity } });
       }
     }
     setPanelTitleMeta(cfg.id, resolution === 'detailed'
       ? (power ? unit : `${unit} · estimated`) : `${unit} · ${resolution} average inputs`);
     energyWindowMessage(cfg, hasData ? '' : 'No power samples in the selected range.');
+    // The status message can change the chart's size after ECharts initializes.
+    if (cfg.instance.getWidth() !== cfg.hostEl.clientWidth || cfg.instance.getHeight() !== cfg.hostEl.clientHeight) {
+      cfg.instance.resize();
+    }
     const intervalFormatter = new Intl.DateTimeFormat(undefined,
       ['minute', 'hour', 'power'].includes(cfg.interval)
         ? { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
@@ -2448,10 +2547,23 @@
         : cfg.interval === 'year' ? { year: 'numeric' }
           : cfg.interval === 'month' ? { month: 'short', year: 'numeric' }
             : { month: 'short', day: 'numeric' });
+    const legends = [];
+    if (legendNames.supply.length) legends.push(energyBalanceLegend(cfg, legendNames.supply, 'top'));
+    if (legendNames.use.length) legends.push(energyBalanceLegend(cfg, legendNames.use, 'bottom'));
+    const bottomLegendHeight = legendNames.use.length ? 16 + energyBalanceLegendBottomGap : 0;
+    const sliderHeight = 12;
+    const sliderGap = 2;
     cfg.instance.setOption({
       animation: false,
-      legend: { type: 'scroll', textStyle: { color: '#b8c5d5' } },
-      grid: { left: energyBalanceMargins.left + bars.leftPadding, right: energyBalanceMargins.right, top: 46, bottom: 31 },
+      legend: legends,
+      grid: {
+        left: energyBalanceMargins.left + bars.leftPadding, right: energyBalanceMargins.right,
+        top: 46, bottom: 24 + bottomLegendHeight + (scrollable ? sliderHeight + sliderGap : 0),
+      },
+      dataZoom: scrollable ? [{
+        type: 'slider', xAxisIndex: 0, startValue: count - bars.visibleCount, endValue: count - 1,
+        zoomLock: true, height: sliderHeight, bottom: bottomLegendHeight + sliderGap, showDetail: false,
+      }] : [],
       xAxis: {
         type: 'category', data: edges.slice(0, -1),
         axisLabel: { color: '#aebbc9', formatter: (value) => intervalFormatter.format(Number(value)) },
@@ -2468,11 +2580,24 @@
           if (index === undefined) return '';
           const from = new Date(edges[index]).toLocaleString();
           const to = new Date(edges[index + 1]).toLocaleString();
-          const items = values.filter((item) => Number.isFinite(item.value) && item.value !== 0);
-          const lines = items.map((item) => `${item.marker} ${htmlEscape(item.seriesName)}: ${Math.abs(item.value).toFixed(3)} ${unit}`);
-          if (!items.length && values.some((item) => item.value === 0)) lines.push(`0 ${unit}`);
+          let supply = 0;
+          let use = 0;
+          let hasReading = false;
+          const lines = [];
+          for (const { value, marker, seriesName } of values) {
+            if (!Number.isFinite(value)) continue;
+            hasReading = true;
+            if (!value) continue;
+            supply += Math.max(0, value);
+            use += Math.min(0, value);
+            lines.push(`${marker} ${htmlEscape(seriesName)}: ${Math.abs(value).toFixed(3)} ${unit}`);
+          }
+          const totals = hasReading ? [
+            `<strong>Total supply: ${supply > 0 ? '+' : ''}${supply.toFixed(3)} ${unit}</strong>`,
+            `<strong>Total use: ${use < 0 ? '−' : ''}${Math.abs(use).toFixed(3)} ${unit}</strong>`,
+          ] : [];
           if (coverage[index] < 0.999) lines.push(`Lowest series coverage: ${Math.round(coverage[index] * 100)}%`);
-          return [`${htmlEscape(from)} – ${htmlEscape(to)}`, ...lines].join('<br>');
+          return [`${htmlEscape(from)} – ${htmlEscape(to)}`, ...totals, ...lines].join('<br>');
         },
       },
       series: stacks,
@@ -2522,16 +2647,181 @@
     }
   }
 
+  function liveChartScale(points) {
+    let minimum = 0;
+    let maximum = 0;
+    for (const { power } of points) {
+      minimum = Math.min(minimum, power);
+      maximum = Math.max(maximum, power);
+    }
+    if (maximum - minimum < 0.1) {
+      if (minimum === 0) maximum = 0.1;
+      else if (maximum === 0) minimum = -0.1;
+      else {
+        const middle = (minimum + maximum) / 2;
+        minimum = middle - 0.05;
+        maximum = middle + 0.05;
+      }
+    }
+    // Choose the largest 1, 2 or 5 × power-of-ten tick on the dominant side.
+    const magnitude = Math.max(maximum, -minimum);
+    const base = 10 ** Math.floor(Math.log10(magnitude));
+    const tick = (magnitude >= 5 * base ? 5 : magnitude >= 2 * base ? 2 : 1) * base;
+    return { minimum, maximum, tick: maximum >= -minimum ? tick : -tick };
+  }
+
+  const liveChartTickFormat = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 2 });
+
+  function drawLiveCharts(cfg) {
+    const request = cfg.liveChartHistory;
+    const history = request?.profile === energyProfile ? request.data : null;
+    for (const canvas of cfg.hostEl.querySelectorAll('.energy-flow-chart')) {
+      const points = history?.series?.get(canvas.dataset.role) ?? [];
+      const width = canvas.clientWidth;
+      const height = canvas.clientHeight;
+      if (!width || !height) continue;
+      const scale = window.devicePixelRatio || 1;
+      canvas.width = Math.round(width * scale);
+      canvas.height = Math.round(height * scale);
+      if (!points.length) {
+        canvas.title = request?.error ? 'Could not load power history'
+          : history ? 'No power samples in this range' : 'Loading power history…';
+        continue;
+      }
+      const { start, end } = history;
+      canvas.title = `Power (kW) · ${new Date(start).toLocaleString()} – ${new Date(end).toLocaleString()}`;
+      const context = canvas.getContext('2d');
+      context.scale(scale, scale);
+      const { minimum, maximum, tick } = liveChartScale(points);
+      const x = (timestamp) => 2 + (timestamp - start) / (end - start) * (width - 4);
+      const y = (power) => height - 2 - (power - minimum) / (maximum - minimum) * (height - 4);
+      const zeroY = y(0);
+      const color = getComputedStyle(canvas).getPropertyValue('--flow-color');
+      const fill = context.createLinearGradient(0, y(maximum), 0, y(minimum));
+      fill.addColorStop(0, rgbaFromHex(color, maximum > 0 ? 0.3 : 0));
+      fill.addColorStop(maximum / (maximum - minimum), rgbaFromHex(color, 0));
+      fill.addColorStop(1, rgbaFromHex(color, minimum < 0 ? 0.3 : 0));
+      const area = new Path2D();
+      const line = new Path2D();
+      const dots = new Path2D();
+      const maxGap = (end - start) / 20;
+      let previous = -Infinity;
+      let lastX = 0;
+      for (const { timestamp, power } of points) {
+        const pointX = x(timestamp);
+        const pointY = y(power);
+        if (timestamp - previous > maxGap) {
+          if (previous !== -Infinity) {
+            area.lineTo(lastX, zeroY);
+            area.closePath();
+          }
+          area.moveTo(pointX, zeroY);
+          line.moveTo(pointX, pointY);
+          dots.rect(pointX - 0.75, pointY - 0.75, 1.5, 1.5);
+        } else {
+          line.lineTo(pointX, pointY);
+        }
+        area.lineTo(pointX, pointY);
+        lastX = pointX;
+        previous = timestamp;
+      }
+      area.lineTo(lastX, zeroY);
+      area.closePath();
+      context.fillStyle = fill;
+      context.fill(area);
+      context.fillStyle = '#68788e';
+      context.fillRect(0, zeroY, width, 1);
+      const tickY = y(tick);
+      context.fillStyle = '#596677';
+      context.fillRect(0, tickY, width, 1);
+      context.strokeStyle = color;
+      context.fillStyle = color;
+      context.lineWidth = 1.4;
+      context.lineJoin = 'round';
+      context.stroke(line);
+      context.fill(dots);
+
+      context.font = '8px sans-serif';
+      context.textAlign = 'right';
+      context.textBaseline = 'middle';
+      const value = liveChartTickFormat.format(tick);
+      const withUnit = `${value} kW`;
+      const label = context.measureText(withUnit).width <= width - 4 ? withUnit : value;
+      const labelWidth = Math.ceil(context.measureText(label).width);
+      const labelY = Math.max(5, Math.min(height - 5, tickY));
+      context.fillStyle = '#19212d';
+      context.fillRect(width - labelWidth - 3, labelY - 5, labelWidth + 3, 10);
+      context.fillStyle = '#a1acb9';
+      context.fillText(label, width - 1, labelY);
+    }
+  }
+
+  async function refreshLiveCharts(cfg, sources, now) {
+    if (cfg.chartRange === 'off' || !sources.length) return;
+    const profile = energyProfile;
+    const endOfStep = Math.floor(now / 15000) * 15000;
+    const { start, end } = cfg.chartRange === 'global' ? getRange() : {
+      start: endOfStep - liveChartRanges[cfg.chartRange][1], end: endOfStep,
+    };
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) {
+      cfg.liveChartHistory = { profile, data: { series: new Map() } };
+      drawLiveCharts(cfg);
+      return;
+    }
+    const previous = cfg.liveChartHistory;
+    const sameProfile = previous?.profile === profile;
+    if (sameProfile && previous.start === start && previous.end === end) {
+      if (previous.pending || now - previous.requestedAt < 15000 || (!previous.error && end < now - 120000)) return;
+    }
+    const history = { start, end, profile, requestedAt: now, pending: true, data: sameProfile ? previous.data : undefined };
+    cfg.liveChartHistory = history;
+    const params = new URLSearchParams({ start: String(start), end: String(end), minPoints: '80' });
+    for (const { mapping } of sources) params.append('series', mapping.series);
+    const key = params.toString();
+    let request = liveChartRequests.get(key);
+    if (!request) {
+      request = apiJson(`/events?${key}`).finally(() => liveChartRequests.delete(key));
+      liveChartRequests.set(key, request);
+    }
+    try {
+      const result = await request;
+      if (cfg.liveChartHistory !== history || energyProfile !== profile) return;
+      const bySeries = new Map((result.events || [result]).map(({ series, points }) => [series, points]));
+      const series = new Map(sources.map(({ role, mapping, factor }) => {
+        const positiveSupply = role.positiveSupply !== mapping.reverse;
+        const positiveUp = role.key === 'house' ? !positiveSupply : positiveSupply;
+        const signedFactor = positiveUp ? factor : -factor;
+        const points = [];
+        for (const { timestamp, value, avg } of bySeries.get(mapping.series) ?? []) {
+          const sample = value ?? avg;
+          if (Number.isFinite(sample) && timestamp >= start && timestamp <= end) {
+            points.push({ timestamp, power: sample * signedFactor });
+          }
+        }
+        return [role.key, points];
+      }));
+      history.data = { start, end, series };
+    } catch (error) {
+      if (cfg.liveChartHistory !== history || energyProfile !== profile) return;
+      history.error = true;
+    }
+    history.pending = false;
+    if (charts.get(cfg.id) === cfg) drawLiveCharts(cfg);
+  }
+
   function renderLiveEnergy(cfg, readings, now) {
+    cfg.liveReadings = readings;
     cfg.hostEl.dataset.iconSize = cfg.iconSize;
     cfg.hostEl.dataset.meterLayout = cfg.meterLayout;
+    const showCharts = cfg.chartRange !== 'off';
+    cfg.hostEl.classList.toggle('has-live-charts', showCharts);
     energyWindowMessage(cfg, readings.length ? '' : 'Choose the shared power series.');
     if (!readings.length) {
       setPanelTitleMeta(cfg.id, '');
       cfg.hostEl.replaceChildren();
       return;
     }
-    const symbols = { solar: '☼', grid: '⌁', house: '⌂', generator: '⟳' };
+    const symbols = { solar: '☼', grid: '⌁', house: '⌂' };
     const directions = {
       solar: { supply: 'Generating', use: 'Drawing' },
       grid: { supply: 'Importing', use: 'Exporting' },
@@ -2539,52 +2829,68 @@
       house: { supply: 'Generating', use: 'Consuming' },
       generator: { supply: 'Generating', use: 'Drawing' },
     };
-    const sides = { supply: [], use: [] };
+    const sides = { left: [], right: [] };
     const totals = { supply: 0, use: 0 };
     let freshCount = 0;
-    for (const { role, mapping, kw, timestamp } of readings) {
+    for (const { role, mapping, kw, timestamp, charge } of readings) {
       const hasReading = Number.isFinite(timestamp) && Number.isFinite(kw);
       const age = hasReading ? Math.max(0, now - timestamp) : null;
       const fresh = age !== null && age < 120000;
       const [supply, use] = EnergyFlow.directional(role, mapping, Math.max(kw || 0, 0), Math.max(-(kw || 0), 0));
-      const side = supply || use ? (supply > 0 ? 'supply' : 'use') : (role.positiveSupply ? 'supply' : 'use');
+      const flow = supply > 0 ? 'supply' : 'use';
       const power = fresh ? Math.max(supply, use) : 0;
       if (fresh) {
         freshCount += 1;
-        totals[side] += power;
+        totals[flow] += power;
       }
-      sides[side].push({ role, mapping, age, fresh, power });
+      sides[cfg.deviceSides[role.key]].push({ role, mapping, age, fresh, power, flow, charge });
     }
     const peak = Math.max(...Object.values(sides).flat().map((entry) => entry.power), 0.01);
     const powerLabel = (power) => `${power.toFixed(2)} kW`;
-    const branch = ({ role, mapping, age, fresh, power }, side) => {
-      const description = fresh ? (power ? directions[role.key][side] : 'Idle')
+    const exactPower = (power) => `${power < 0 ? '−' : ''}${Math.abs(power)} kW`;
+    const branch = ({ role, mapping, age, fresh, power, flow, charge }, side) => {
+      const active = power >= 0.01;
+      const lowPower = active && power < 0.10;
+      const idle = role.key === 'house' ? power === 0 : !active;
+      const description = fresh ? (idle ? 'Idle' : directions[role.key][flow])
         : (age === null ? 'No recent reading' : `Last sample ${formatAgeHuman(age)} ago`);
       const label = role.key === 'house' ? 'House' : (role.key === 'generator' ? 'Generator' : role.label);
-      const strength = power ? 2 + 5 * Math.sqrt(power / peak) : 1;
-      return `<div class="energy-flow-branch${power ? ' active' : ''}" style="--flow-color:${mapping.color};--flow-thickness:${strength}px">
-        <div class="energy-flow-device" title="${htmlEscape(`${mapping.series} · ${description}`)}">
-          <span class="energy-flow-symbol${role.key === 'battery' ? ' energy-flow-battery-symbol' : ''}" aria-hidden="true">${symbols[role.key] ?? ''}</span>
+      const strength = active && !lowPower ? 2 + 5 * Math.sqrt(power / peak) : 1;
+      const direction = (side === 'left') === (flow === 'supply') ? 'right' : 'left';
+      const tooltip = [`${mapping.series} · ${description}`];
+      if (fresh) tooltip.push(`Power: ${exactPower(flow === 'supply' ? power : -power)}`);
+      if (Number.isFinite(charge)) tooltip.push(`State of charge: ${charge}%`);
+      const symbol = Number.isFinite(charge)
+        ? `<span class="energy-flow-charge" aria-label="State of charge ${Math.round(charge)} percent">${Math.round(charge)}%</span>`
+        : symbols[role.key] ?? '';
+      return `<div class="energy-flow-branch${active ? ' active' : ''}${lowPower ? ' low-power' : ''}" data-direction="${direction}" style="--flow-color:${mapping.color};--flow-thickness:${strength}px">
+        <div class="energy-flow-device" title="${htmlEscape(tooltip.join('\n'))}">
+          <span class="energy-flow-symbol energy-flow-${role.key}-symbol"${Number.isFinite(charge) ? '' : ' aria-hidden="true"'}>${symbol}</span>
           <div class="energy-flow-meter">
             <span class="energy-flow-name"><span class="energy-flow-label">${label}</span><span class="energy-flow-separator" aria-hidden="true"> / </span><span class="energy-flow-status">${description}</span></span>
             <strong>${fresh ? powerLabel(power) : '—'}</strong>
           </div>
+          ${showCharts ? `<canvas class="energy-flow-chart" data-role="${role.key}" role="img" aria-label="${htmlEscape(label)} power history in kilowatts"></canvas>` : ''}
         </div>
         <span class="energy-flow-wire" aria-hidden="true"></span>
       </div>`;
     };
     const flowSide = (side, label) => `<section class="energy-flow-side ${side}" aria-label="${label}">
-      <h3>${label}</h3>
       <div class="energy-flow-branches">${sides[side].map((entry) => branch(entry, side)).join('')}</div>
     </section>`;
     const total = totals.supply + totals.use;
     const supplyShare = total > 0 ? (100 * totals.supply / total).toFixed(2) : 50;
     const difference = totals.supply - totals.use;
+    const busTooltip = freshCount ? [
+      `Supply: ${exactPower(totals.supply)}`,
+      `Use: ${exactPower(totals.use)}`,
+      ...(freshCount === readings.length ? [`Supply − use: ${exactPower(difference)}`] : ['Partial readings']),
+    ].join('\n') : 'No recent power readings';
     const signedDifference = Math.abs(difference) < 0.005 ? '0.00 kW' : `${difference > 0 ? '+' : '−'}${powerLabel(Math.abs(difference))}`;
     setPanelTitleMeta(cfg.id, `${freshCount}/${readings.length} meters live`);
     cfg.hostEl.innerHTML = `<div class="energy-flow-diagram">
-      ${flowSide('supply', 'Supply')}
-      <section class="energy-flow-bus">
+      ${flowSide('left', 'Devices left of the bus')}
+      <section class="energy-flow-bus" title="${htmlEscape(busTooltip)}">
         <div class="energy-flow-bus-label">
           <span class="energy-flow-symbol energy-flow-bus-symbol" aria-hidden="true"></span>
           <span class="energy-flow-bus-name"></span>
@@ -2599,9 +2905,10 @@
           ${freshCount === readings.length ? `<strong>${signedDifference}</strong>` : ''}
         </div>
       </section>
-      ${flowSide('use', 'Use')}
+      ${flowSide('right', 'Devices right of the bus')}
     </div>`;
     updateEnergyBus(cfg);
+    drawLiveCharts(cfg);
   }
 
   async function refreshLiveEnergy() {
@@ -2614,6 +2921,7 @@
       for (const cfg of windows) renderLiveEnergy(cfg, [], now);
       return;
     }
+    for (const cfg of windows) refreshLiveCharts(cfg, sources, now).catch(console.error);
     if (energyLiveRequest?.profile === profile) return energyLiveRequest.promise;
     const request = { profile };
     energyLiveRequest = request;
@@ -2622,13 +2930,23 @@
         start: String(now - 600000), end: String(now), minPoints: '1', granularity: 'raw',
       });
       for (const { mapping } of sources) params.append('series', mapping.series);
+      const batteryPower = sources.find(({ role }) => role.key === 'battery')?.mapping.series;
+      const chargeSeries = batteryPower?.includes('/')
+        ? `${batteryPower.slice(0, batteryPower.lastIndexOf('/') + 1)}soc`
+        : batteryPower?.replace(/power(?:[ _-]?(?:w|kw|mw))?$/i, 'soc');
+      if (chargeSeries && chargeSeries !== batteryPower) params.append('series', chargeSeries);
       try {
         const result = await apiJson(`/events?${params}`);
         if (energyProfile !== profile) return;
         const names = new Map((result.events || [result]).map((item) => [item.series, item.points]));
+        const chargePoint = chargeSeries !== batteryPower ? EnergyFlow.latestPower(names.get(chargeSeries)) : null;
+        const charge = applyDisplayScale(chargePoint?.power, effectiveDisplayRuleForSeries(chargeSeries, '%', 1));
         const readings = sources.map((item) => {
           const point = EnergyFlow.latestPower(names.get(item.mapping.series));
-          return { ...item, kw: point?.power * item.factor, timestamp: point?.timestamp };
+          return {
+            ...item, kw: point?.power * item.factor, timestamp: point?.timestamp,
+            charge: item.role.key === 'battery' && charge >= 0 && charge <= 100 ? charge : undefined,
+          };
         });
         for (const cfg of charts.values()) {
           if (cfg.kind === 'live-energy') renderLiveEnergy(cfg, readings, now);
@@ -2637,6 +2955,7 @@
         if (energyProfile !== profile) return;
         for (const cfg of charts.values()) {
           if (cfg.kind !== 'live-energy') continue;
+          cfg.liveReadings = null;
           cfg.hostEl.replaceChildren();
           energyWindowMessage(cfg, `Could not load live power. ${error.message}`);
         }
@@ -5386,6 +5705,7 @@
   function removePanel(id) {
     const c = charts.get(id);
     if (!c) return;
+    c.liveChartObserver?.disconnect();
     appendConsoleLine(`panel ${id} removed type=${c.kind || 'unknown'}`);
     if ((c.kind === 'chart' || c.kind === 'duration' || c.kind === 'heatmap' || c.kind === 'bar' || c.kind === 'solarnoon' || c.kind === 'energy-balance') && c.instance) {
       c.instance.dispose();
@@ -5467,159 +5787,11 @@
     appendConsoleLine(`build default dashboard done charts=${chartIds().length}`);
   }
 
-  function serializeDashboard() {
-    const chartList = [];
-    for (const c of charts.values()) {
-      const nodeInfo = c.node && c.node.gridstackNode ? c.node.gridstackNode : {};
-      if (['cache-stats', 'energy-balance', 'live-energy'].includes(c.kind)) {
-        chartList.push(serializePanelForDashboard(c));
-        continue;
-      }
-      if (c.kind === 'console') {
-        chartList.push({
-          type: 'console',
-          x: Number(nodeInfo.x || 0),
-          y: Number(nodeInfo.y || 0),
-          w: Number(nodeInfo.w || 12),
-          h: Number(nodeInfo.h || 2),
-          apiTrace: !!c.apiTrace,
-          label: c.label || null,
-        });
-        continue;
-      }
-      if (c.kind === 'stat') {
-        chartList.push({
-          type: 'stat',
-          x: Number(nodeInfo.x || 0),
-          y: Number(nodeInfo.y || 0),
-          w: Number(nodeInfo.w || 6),
-          h: Number(nodeInfo.h || 3),
-          series: Array.isArray(c.series) ? [...c.series] : [],
-          columns: Array.isArray(c.columns) ? [...c.columns] : [],
-          bigFontPx: normalizeStatBigFontPx(c.bigFontPx),
-          label: c.label || null,
-        });
-        continue;
-      }
-      if (c.kind === 'mqtttable') {
-        chartList.push({
-          type: 'mqtttable',
-          x: Number(nodeInfo.x || 0),
-          y: Number(nodeInfo.y || 0),
-          w: Number(nodeInfo.w || 8),
-          h: Number(nodeInfo.h || 4),
-          filter: String(c.filter || ''),
-          ageFilterMs: normalizeMqttAgeFilterMs(c.ageFilterMs),
-          sensorTypeFilter: normalizeMqttSensorTypeFilter(c.sensorTypeFilter),
-          msgDayMin: normalizeMqttMsgDayMin(c.msgDayMin),
-          columnOrder: Array.isArray(c.columnOrder) ? [...c.columnOrder] : [],
-          visibleColumns: Array.isArray(c.visibleColumns) ? [...c.visibleColumns] : [],
-          sortKey: String(c.sortKey || 'topic'),
-          sortDir: String(c.sortDir || 'asc') === 'desc' ? 'desc' : 'asc',
-          label: c.label || null,
-        });
-        continue;
-      }
-      if (c.kind === 'heatmap') {
-        chartList.push({
-          type: 'heatmap',
-          x: Number(nodeInfo.x || 0),
-          y: Number(nodeInfo.y || 0),
-          w: Number(nodeInfo.w || 6),
-          h: Number(nodeInfo.h || 4),
-          series: Array.isArray(c.series) ? [...c.series] : [],
-          activeSeries: typeof c.activeSeries === 'string' ? c.activeSeries : '',
-          heatmapPalette: normalizeHeatmapPalette(c.heatmapPalette || 'plasma'),
-          heatmapScale: normalizeHeatmapScale(c.heatmapScale || (c.logScale ? 'log' : 'normal')),
-          heatmapClamp: normalizeHeatmapClamp(c.heatmapClamp),
-          cellsPerDay: normalizeHeatmapCells(c.cellsPerDay),
-          xRangeMode: normalizeHeatmapXRange(c.xRangeMode),
-          useDst: c.useDst !== false,
-          maskGaps: c.maskGaps === true,
-          cellGap: (() => {
-            const raw = Number(c.cellGap);
-            if (!Number.isFinite(raw)) return 1;
-            return Math.max(0, Math.min(12, Math.floor(raw)));
-          })(),
-          label: c.label || null,
-        });
-        continue;
-      }
-      if (c.kind === 'bar') {
-        chartList.push({
-          type: 'bar',
-          x: Number(nodeInfo.x || 0),
-          y: Number(nodeInfo.y || 0),
-          w: Number(nodeInfo.w || 6),
-          h: Number(nodeInfo.h || 3),
-          series: Array.isArray(c.series) ? [...c.series] : [],
-          barInterval: normalizeBarInterval(c.barInterval || 'day'),
-          barWidthPx: normalizeBarWidthPx(c.barWidthPx),
-          barGapPx: normalizeBarGapPx(c.barGapPx),
-          barGroupGapPx: normalizeBarGroupGapPx(c.barGroupGapPx),
-          legendEnabledBySeries: c.legendEnabledBySeries ? { ...c.legendEnabledBySeries } : {},
-          seriesColorByName: (c.seriesColorByName && typeof c.seriesColorByName === 'object')
-            ? { ...c.seriesColorByName }
-            : {},
-          label: c.label || null,
-        });
-        continue;
-      }
-      if (c.kind === 'solarnoon') {
-        chartList.push({
-          type: 'solarnoon',
-          x: Number(nodeInfo.x || 0),
-          y: Number(nodeInfo.y || 0),
-          w: Number(nodeInfo.w || 6),
-          h: Number(nodeInfo.h || 3),
-          series: Array.isArray(c.series) ? [...c.series] : [],
-          noonMethod: normalizeSolarNoonMethod(c.noonMethod || 'weighted'),
-          noonSmoothing: normalizeSolarNoonSmoothing(c.noonSmoothing || 'ma7'),
-          noonYears: normalizeSolarNoonYears(c.noonYears || 1),
-          noonGranularity: normalizeSolarNoonGranularity(c.noonGranularity || '1h'),
-          legendEnabledBySeries: c.legendEnabledBySeries ? { ...c.legendEnabledBySeries } : {},
-          label: c.label || null,
-        });
-        continue;
-      }
-      if (c.kind === 'duration') {
-        chartList.push({
-          type: 'duration',
-          x: Number(nodeInfo.x || 0),
-          y: Number(nodeInfo.y || 0),
-          w: Number(nodeInfo.w || 6),
-          h: Number(nodeInfo.h || 3),
-          series: Array.isArray(c.series) ? [...c.series] : [],
-          dotStyle: normalizeDotStyle(c.dotStyle),
-          areaOpacity: normalizeAreaOpacity(c.areaOpacity),
-          yMin: Number.isFinite(c.yMin) ? c.yMin : null,
-          yMax: Number.isFinite(c.yMax) ? c.yMax : null,
-          seriesColorByName: (c.seriesColorByName && typeof c.seriesColorByName === 'object')
-            ? { ...c.seriesColorByName }
-            : {},
-          legendEnabledBySeries: c.legendEnabledBySeries ? { ...c.legendEnabledBySeries } : {},
-          label: c.label || null,
-        });
-        continue;
-      }
-      chartList.push({
-        type: 'chart',
-        x: Number(nodeInfo.x || 0),
-        y: Number(nodeInfo.y || 0),
-        w: Number(nodeInfo.w || 6),
-        h: Number(nodeInfo.h || 3),
-        series: Array.isArray(c.series) ? [...c.series] : [],
-        dotStyle: normalizeDotStyle(c.dotStyle),
-        areaOpacity: normalizeAreaOpacity(c.areaOpacity),
-        yMin: Number.isFinite(c.yMin) ? c.yMin : null,
-        yMax: Number.isFinite(c.yMax) ? c.yMax : null,
-        seriesColorByName: (c.seriesColorByName && typeof c.seriesColorByName === 'object')
-          ? { ...c.seriesColorByName }
-          : {},
-        legendEnabledBySeries: c.legendEnabledBySeries ? { ...c.legendEnabledBySeries } : {},
-        label: c.label || null,
-      });
-    }
+  function serializeDashboard(excludedPanelId = null) {
+    const chartList = Array.from(charts.values())
+      .filter((panel) => panel.id !== excludedPanelId)
+      .map(serializePanelForDashboard)
+      .filter(Boolean);
     chartList.sort((a, b) => (a.y - b.y) || (a.x - b.x));
     return {
       version: 1,
@@ -5643,9 +5815,10 @@
       if (ch.type === 'energy-balance' || ch.type === 'live-energy') {
         addEnergyWindow(ch.type, {
           x: Number(ch.x), y: Number(ch.y), w: Number(ch.w), h: Number(ch.h),
-          interval: ch.interval, maxBarWidthPx: ch.maxBarWidthPx, barGapPx: ch.barGapPx,
+          interval: ch.interval, minBarWidthPx: ch.minBarWidthPx, maxBarWidthPx: ch.maxBarWidthPx, barGapPx: ch.barGapPx,
           sourceResolution: ch.sourceResolution, iconSize: ch.iconSize, meterLayout: ch.meterLayout,
-          busName: ch.busName, busIcon: ch.busIcon, deferRefresh: true,
+          busName: ch.busName, busIcon: ch.busIcon, disabledFlows: ch.disabledFlows,
+          deviceSides: ch.deviceSides, chartRange: ch.chartRange, deferRefresh: true,
         });
         continue;
       }
@@ -6297,8 +6470,14 @@
         w: Number(nodeInfo.w || (c.kind === 'live-energy' ? 6 : 12)),
         h: Number(nodeInfo.h || 4),
         ...(c.kind === 'energy-balance'
-          ? { interval: c.interval, maxBarWidthPx: c.maxBarWidthPx, barGapPx: c.barGapPx, sourceResolution: c.sourceResolution }
-          : { iconSize: c.iconSize, meterLayout: c.meterLayout, busName: c.busName, busIcon: c.busIcon }),
+          ? {
+            interval: c.interval, minBarWidthPx: c.minBarWidthPx, maxBarWidthPx: c.maxBarWidthPx, barGapPx: c.barGapPx,
+            sourceResolution: c.sourceResolution, disabledFlows: [...c.disabledFlows],
+          }
+          : {
+            iconSize: c.iconSize, meterLayout: c.meterLayout, busName: c.busName, busIcon: c.busIcon,
+            deviceSides: c.deviceSides, chartRange: c.chartRange,
+          }),
       };
     }
     if (c.kind === 'cache-stats') {
@@ -6411,9 +6590,9 @@
         label: c.label || null,
       };
     }
-    if (c.kind === 'duration') {
+    if (c.kind === 'duration' || c.kind === 'chart') {
       return {
-        type: 'duration',
+        type: c.kind,
         x: Number(nodeInfo.x || 0),
         y: Number(nodeInfo.y || 0),
         w: Number(nodeInfo.w || 6),
@@ -6426,22 +6605,6 @@
         seriesColorByName: (c.seriesColorByName && typeof c.seriesColorByName === 'object')
           ? { ...c.seriesColorByName }
           : {},
-        legendEnabledBySeries: c.legendEnabledBySeries ? { ...c.legendEnabledBySeries } : {},
-        label: c.label || null,
-      };
-    }
-    if (c.kind === 'chart') {
-      return {
-        type: 'chart',
-        x: Number(nodeInfo.x || 0),
-        y: Number(nodeInfo.y || 0),
-        w: Number(nodeInfo.w || 6),
-        h: Number(nodeInfo.h || 3),
-        series: Array.isArray(c.series) ? [...c.series] : [],
-        dotStyle: normalizeDotStyle(c.dotStyle),
-        areaOpacity: normalizeAreaOpacity(c.areaOpacity),
-        yMin: Number.isFinite(c.yMin) ? c.yMin : null,
-        yMax: Number.isFinite(c.yMax) ? c.yMax : null,
         seriesColorByName: (c.seriesColorByName && typeof c.seriesColorByName === 'object')
           ? { ...c.seriesColorByName }
           : {},
@@ -6452,56 +6615,74 @@
     return null;
   }
 
-  function openMoveWindowDialog(windowId) {
-    const id = String(windowId || '').trim();
-    if (!id || !charts.has(id)) return;
-    if (!(moveWindowTarget instanceof HTMLSelectElement)) return;
-    const current = String(currentDashboardName || '').trim();
-    const options = Array.from(savedDashboardNames)
-      .filter((name) => typeof name === 'string' && name && name !== 'Default')
+  function openWindowTransfer(id, action, settingsDialog) {
+    if (!charts.has(id)) return;
+    const source = currentDashboardName;
+    const targets = Array.from(savedDashboardNames)
+      .filter((name) => name && name !== 'Default' && name !== source)
       .sort((a, b) => a.localeCompare(b));
-    const otherTargets = options.filter((name) => name !== current);
-    if (!otherTargets.length) {
-      alert('No saved target dashboards available.');
-      return;
-    }
-    moveWindowTarget.innerHTML = options.map((name) => {
-      const label = name === current ? `${name} (current)` : name;
-      return `<option value="${htmlEscape(name)}">${htmlEscape(label)}</option>`;
-    }).join('');
-    moveWindowTarget.value = otherTargets[0];
-    activeMoveWindowId = id;
-    moveWindowDialog.showModal();
+    const label = action === 'move' ? 'Move' : 'Copy';
+    const error = document.getElementById('windowTransferError');
+    const confirmButton = document.getElementById('confirmWindowTransfer');
+    document.getElementById('windowTransferTitle').textContent = `${label} Window`;
+    document.getElementById('windowTransferNote').hidden = action !== 'move' || !savedDashboardNames.has(source);
+    windowTransferTarget.replaceChildren(...targets.map((name) => new Option(name, name)));
+    windowTransferTarget.disabled = targets.length === 0;
+    confirmButton.textContent = label;
+    confirmButton.disabled = targets.length === 0;
+    error.hidden = targets.length > 0;
+    error.textContent = targets.length ? '' : 'Save another dashboard to use it as a target.';
+    activeWindowTransfer = { id, action, source, settingsDialog };
+    windowTransferDialog.showModal();
   }
 
-  async function moveWindowToDashboard(windowId, targetDashboardName) {
-    const id = String(windowId || '').trim();
-    const target = String(targetDashboardName || '').trim();
-    if (!id || !target) return;
-    const panel = charts.get(id);
-    if (!panel) return;
-    if (target === String(currentDashboardName || '').trim()) {
-      alert('Window is already in the current dashboard.');
-      return;
+  async function transferWindow({ id, action, source }, target) {
+    const panel = serializePanelForDashboard(charts.get(id));
+    if (!panel || !target || target === source) throw new Error('Choose a different dashboard.');
+    const saveSource = action === 'move' && savedDashboardNames.has(source);
+    const sourceLayout = saveSource ? serializeDashboard(id) : null;
+    const sourceEnergyFlows = energyProfileInitialized ? energyProfile : null;
+    const path = `/dashboards/${encodeURIComponent(target)}`;
+    const { dashboard } = await apiJson(path);
+    const targetPanels = Array.isArray(dashboard.charts) ? dashboard.charts : [];
+    if (panel.type === 'console' && targetPanels.some((entry) => entry?.type === 'console')) {
+      throw new Error('The target dashboard already has a Console window.');
     }
-    const chartDef = serializePanelForDashboard(panel);
-    if (!chartDef) {
-      alert('Unsupported window type.');
-      return;
+    const updated = { ...dashboard };
+    if (sourceEnergyFlows && (panel.type === 'energy-balance' || panel.type === 'live-energy')) {
+      const targetHasEnergyWindows = targetPanels.some((entry) => entry?.type === 'energy-balance' || entry?.type === 'live-energy');
+      const targetProfile = EnergyFlow.normalizeProfile(dashboard.energyFlows);
+      if (targetHasEnergyWindows && JSON.stringify(targetProfile) !== JSON.stringify(sourceEnergyFlows) &&
+          !window.confirm('Energy windows on the target dashboard share one set of series. Replace the target’s series settings with the source’s settings?')) {
+        return false;
+      }
+      updated.energyFlows = sourceEnergyFlows;
     }
-    const data = await apiJson(`/dashboards/${encodeURIComponent(target)}`);
-    const dashboard = data && data.dashboard && typeof data.dashboard === 'object'
-      ? data.dashboard
-      : { version: 1, charts: [] };
-    if (!Array.isArray(dashboard.charts)) dashboard.charts = [];
-    dashboard.charts.push(chartDef);
-    await apiJson(`/dashboards/${encodeURIComponent(target)}`, {
+    // Place the window below existing windows while retaining its grid width and height.
+    panel.y = targetPanels.reduce((bottom, entry) =>
+      Math.max(bottom, (Number(entry?.y) || 0) + (Number(entry?.h) || 0)), 0);
+    updated.charts = [...targetPanels, panel];
+    const putDashboard = (url, layout) => apiJson(url, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ dashboard }),
+      body: JSON.stringify({ dashboard: layout }),
     });
-    removePanel(id);
-    appendConsoleLine(`window ${id} moved to dashboard "${target}"`);
+    await putDashboard(path, updated);
+    if (saveSource) {
+      try {
+        await putDashboard(`/dashboards/${encodeURIComponent(source)}`, sourceLayout);
+      } catch (error) {
+        try {
+          await putDashboard(path, dashboard);
+        } catch {
+          throw new Error('Could not save the source dashboard or undo the copy. Check both dashboards before retrying.');
+        }
+        throw error;
+      }
+    }
+    if (action === 'move') removePanel(id);
+    appendConsoleLine(`window ${id} ${action === 'move' ? 'moved' : 'copied'} to dashboard "${target}"`);
+    return true;
   }
 
   async function loadMqttTransferChartEntries() {
@@ -6720,6 +6901,9 @@
   });
 
   const energyWindowSettingsDialog = document.getElementById('energyWindowSettingsDialog');
+  const energyMinBarWidth = document.getElementById('energyMinBarWidth');
+  const energyMaxBarWidth = document.getElementById('energyBarWidth');
+  energyMaxBarWidth.addEventListener('input', () => { energyMinBarWidth.max = energyMaxBarWidth.value; });
   const energyBusIconSelect = document.getElementById('energyBusIcon');
   for (const [icon, [label, glyph]] of Object.entries(energyBusIcons)) {
     energyBusIconSelect.add(new Option(glyph ? `${glyph}  ${label}` : label, icon));
@@ -6731,7 +6915,8 @@
     event.preventDefault();
     const cfg = charts.get(activeEnergyWindowSettingsId);
     if (cfg?.kind === 'energy-balance') {
-      cfg.maxBarWidthPx = normalizeBarWidthPx(document.getElementById('energyBarWidth').value);
+      cfg.maxBarWidthPx = normalizeBarWidthPx(energyMaxBarWidth.value);
+      cfg.minBarWidthPx = Math.min(cfg.maxBarWidthPx, normalizeBarWidthPx(energyMinBarWidth.value));
       cfg.barGapPx = normalizeBarGapPx(document.getElementById('energyBarGap').value);
       cfg.sourceResolution = document.getElementById('energySourceResolution').value;
       refreshEnergyBalance(cfg.id).catch(console.error);
@@ -6740,9 +6925,10 @@
       cfg.meterLayout = document.getElementById('energyMeterLayout').value;
       cfg.busName = document.getElementById('energyBusName').value.trim() || defaultEnergyBusName;
       cfg.busIcon = energyBusIconSelect.value;
-      cfg.hostEl.dataset.iconSize = cfg.iconSize;
-      cfg.hostEl.dataset.meterLayout = cfg.meterLayout;
-      updateEnergyBus(cfg);
+      for (const select of energyDeviceSides.querySelectorAll('select')) {
+        cfg.deviceSides[select.dataset.role] = select.value;
+      }
+      if (cfg.liveReadings) renderLiveEnergy(cfg, cfg.liveReadings, nowMs());
     }
     energyWindowSettingsDialog.close();
   });
@@ -6752,7 +6938,9 @@
     energyWindowSettingsDialog.close();
     removePanel(id);
   });
-  energyWindowSettingsDialog.addEventListener('close', () => { activeEnergyWindowSettingsId = null; });
+  energyWindowSettingsDialog.addEventListener('close', () => {
+    if (!energyWindowSettingsDialog.open) activeEnergyWindowSettingsId = null;
+  });
 
   document.getElementById('energySettingsForm').addEventListener('submit', saveEnergySettings);
   document.getElementById('energySettingsCancel').addEventListener('click', () => {
@@ -6815,8 +7003,23 @@
       return;
     }
 
+    if (target.dataset.action === 'energy-enable-all') {
+      const cfg = charts.get(target.dataset.id);
+      if (cfg?.kind === 'energy-balance') {
+        cfg.disabledFlows.clear();
+        cfg.instance.dispatchAction({ type: 'legendAllSelect' });
+      }
+      return;
+    }
+
     if (target.dataset.action === 'energy-settings') {
       openEnergySettings().catch(console.error);
+      return;
+    }
+
+    if (target.dataset.action === 'cache-stats-settings') {
+      activeCacheStatsSettingsId = target.dataset.id;
+      cacheStatsSettingsDialog.showModal();
       return;
     }
 
@@ -7012,6 +7215,17 @@
       if (cfg?.kind === 'energy-balance') {
         cfg.interval = target.value;
         refreshEnergyBalance(cfg.id).catch(console.error);
+      }
+      return;
+    }
+    if (target instanceof HTMLSelectElement && target.dataset.action === 'live-chart-range') {
+      const cfg = charts.get(target.dataset.id);
+      if (cfg?.kind === 'live-energy') {
+        cfg.chartRange = target.value;
+        cfg.liveChartHistory = null;
+        const now = nowMs();
+        if (cfg.liveReadings) renderLiveEnergy(cfg, cfg.liveReadings, now);
+        refreshLiveCharts(cfg, energySourceMappings(), now).catch(console.error);
       }
       return;
     }
@@ -7342,20 +7556,8 @@
     removeChart(removeId);
   });
 
-  document.getElementById('moveChartSettings').addEventListener('click', () => {
-    if (!activeSettingsChartId) {
-      chartSettingsDialog.close();
-      return;
-    }
-    const moveId = activeSettingsChartId;
-    activeSettingsChartId = null;
-    chartSettingsSeriesDraft = [];
-    chartSettingsSeriesColorDraft = {};
-    chartSettingsDialog.close();
-    setTimeout(() => openMoveWindowDialog(moveId), 0);
-  });
-
   chartSettingsDialog.addEventListener('close', () => {
+    if (chartSettingsDialog.open) return;
     activeSettingsChartId = null;
     chartSettingsSeriesDraft = [];
     chartSettingsSeriesColorDraft = {};
@@ -7401,19 +7603,8 @@
     removePanel(removeId);
   });
 
-  document.getElementById('moveStatSettings').addEventListener('click', () => {
-    if (!activeSettingsStatId) {
-      statSettingsDialog.close();
-      return;
-    }
-    const moveId = activeSettingsStatId;
-    activeSettingsStatId = null;
-    statSettingsSeriesDraft = [];
-    statSettingsDialog.close();
-    setTimeout(() => openMoveWindowDialog(moveId), 0);
-  });
-
   statSettingsDialog.addEventListener('close', () => {
+    if (statSettingsDialog.open) return;
     activeSettingsStatId = null;
     statSettingsSeriesDraft = [];
   });
@@ -7462,19 +7653,8 @@
     removePanel(removeId);
   });
 
-  document.getElementById('moveHeatmapSettings').addEventListener('click', () => {
-    if (!activeSettingsHeatmapId) {
-      heatmapSettingsDialog.close();
-      return;
-    }
-    const moveId = activeSettingsHeatmapId;
-    activeSettingsHeatmapId = null;
-    heatmapSettingsSeriesDraft = [];
-    heatmapSettingsDialog.close();
-    setTimeout(() => openMoveWindowDialog(moveId), 0);
-  });
-
   heatmapSettingsDialog.addEventListener('close', () => {
+    if (heatmapSettingsDialog.open) return;
     activeSettingsHeatmapId = null;
     heatmapSettingsSeriesDraft = [];
   });
@@ -7528,20 +7708,8 @@
     removePanel(removeId);
   });
 
-  document.getElementById('moveBarSettings').addEventListener('click', () => {
-    if (!activeSettingsBarId) {
-      barSettingsDialog.close();
-      return;
-    }
-    const moveId = activeSettingsBarId;
-    activeSettingsBarId = null;
-    barSettingsSeriesDraft = [];
-    barSettingsSeriesColorDraft = {};
-    barSettingsDialog.close();
-    setTimeout(() => openMoveWindowDialog(moveId), 0);
-  });
-
   barSettingsDialog.addEventListener('close', () => {
+    if (barSettingsDialog.open) return;
     activeSettingsBarId = null;
     barSettingsSeriesDraft = [];
     barSettingsSeriesColorDraft = {};
@@ -7630,20 +7798,8 @@
     removePanel(removeId);
   });
 
-  document.getElementById('moveMqttSettings').addEventListener('click', () => {
-    if (!activeSettingsMqttId) {
-      mqttSettingsDialog.close();
-      return;
-    }
-    const moveId = activeSettingsMqttId;
-    activeSettingsMqttId = null;
-    mqttSettingsColumnsDraft = [];
-    mqttSettingsColumnsSelection = null;
-    mqttSettingsDialog.close();
-    setTimeout(() => openMoveWindowDialog(moveId), 0);
-  });
-
   mqttSettingsDialog.addEventListener('close', () => {
+    if (mqttSettingsDialog.open) return;
     activeSettingsMqttId = null;
     mqttSettingsColumnsDraft = [];
     mqttSettingsColumnsSelection = null;
@@ -7698,47 +7854,63 @@
     removePanel(removeId);
   });
 
-  document.getElementById('moveConsoleSettings').addEventListener('click', () => {
-    if (!activeSettingsConsoleId) {
-      consoleSettingsDialog.close();
-      return;
-    }
-    const moveId = activeSettingsConsoleId;
-    activeSettingsConsoleId = null;
-    consoleSettingsDialog.close();
-    setTimeout(() => openMoveWindowDialog(moveId), 0);
-  });
-
   consoleSettingsDialog.addEventListener('close', () => {
+    if (consoleSettingsDialog.open) return;
     activeSettingsConsoleId = null;
   });
 
-  document.getElementById('moveWindowForm').addEventListener('submit', (e) => {
-    e.preventDefault();
-    if (!activeMoveWindowId || !(moveWindowTarget instanceof HTMLSelectElement)) {
-      moveWindowDialog.close();
-      return;
+  for (const [settingsDialog, selectedId] of [
+    [chartSettingsDialog, () => activeSettingsChartId],
+    [statSettingsDialog, () => activeSettingsStatId],
+    [heatmapSettingsDialog, () => activeSettingsHeatmapId],
+    [barSettingsDialog, () => activeSettingsBarId],
+    [mqttSettingsDialog, () => activeSettingsMqttId],
+    [consoleSettingsDialog, () => activeSettingsConsoleId],
+    [energyWindowSettingsDialog, () => activeEnergyWindowSettingsId],
+    [cacheStatsSettingsDialog, () => activeCacheStatsSettingsId],
+  ]) {
+    settingsDialog.addEventListener('click', (event) => {
+      const action = event.target.closest('button[data-window-transfer]')?.dataset.windowTransfer;
+      if (action) openWindowTransfer(selectedId(), action, settingsDialog);
+    });
+  }
+
+  const confirmWindowTransfer = document.getElementById('confirmWindowTransfer');
+  const cancelWindowTransfer = document.getElementById('cancelWindowTransfer');
+  document.getElementById('windowTransferForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!activeWindowTransfer || confirmWindowTransfer.disabled) return;
+    const transfer = activeWindowTransfer;
+    const target = windowTransferTarget.value;
+    const error = document.getElementById('windowTransferError');
+    error.hidden = true;
+    confirmWindowTransfer.disabled = true;
+    cancelWindowTransfer.disabled = true;
+    windowTransferTarget.disabled = true;
+    try {
+      if (await transferWindow(transfer, target)) {
+        windowTransferDialog.close();
+        transfer.settingsDialog.close();
+      }
+    } catch (err) {
+      error.textContent = err instanceof Error ? err.message : String(err);
+      error.hidden = false;
+    } finally {
+      confirmWindowTransfer.disabled = false;
+      cancelWindowTransfer.disabled = false;
+      windowTransferTarget.disabled = false;
     }
-    const moveId = activeMoveWindowId;
-    const targetName = String(moveWindowTarget.value || '').trim();
-    moveWindowToDashboard(moveId, targetName)
-      .catch((err) => {
-        console.error(err);
-        alert(`Failed to move window: ${err instanceof Error ? err.message : String(err)}`);
-      })
-      .finally(() => {
-        activeMoveWindowId = null;
-        moveWindowDialog.close();
-      });
   });
 
-  document.getElementById('cancelMoveWindow').addEventListener('click', () => {
-    activeMoveWindowId = null;
-    moveWindowDialog.close();
+  cancelWindowTransfer.addEventListener('click', () => windowTransferDialog.close());
+  windowTransferDialog.addEventListener('cancel', (event) => {
+    if (cancelWindowTransfer.disabled) event.preventDefault();
   });
-
-  moveWindowDialog.addEventListener('close', () => {
-    activeMoveWindowId = null;
+  windowTransferDialog.addEventListener('close', () => {
+    if (!windowTransferDialog.open) activeWindowTransfer = null;
+  });
+  cacheStatsSettingsDialog.addEventListener('close', () => {
+    if (!cacheStatsSettingsDialog.open) activeCacheStatsSettingsId = null;
   });
 
   document.getElementById('addMqttTransfer').addEventListener('click', () => {
