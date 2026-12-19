@@ -2671,6 +2671,7 @@
   }
 
   const liveChartTickFormat = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 2 });
+  const liveTooltipNumberFormat = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 3 });
 
   function drawLiveCharts(cfg) {
     const request = cfg.liveChartHistory;
@@ -2847,7 +2848,7 @@
     }
     const peak = Math.max(...Object.values(sides).flat().map((entry) => entry.power), 0.01);
     const powerLabel = (power) => `${power.toFixed(2)} kW`;
-    const exactPower = (power) => `${power < 0 ? '−' : ''}${Math.abs(power)} kW`;
+    const tooltipPower = (power) => `${power < 0 ? '−' : ''}${liveTooltipNumberFormat.format(Math.abs(power))} kW`;
     const branch = ({ role, mapping, age, fresh, power, flow, charge }, side) => {
       const active = power >= 0.01;
       const lowPower = active && power < 0.10;
@@ -2858,8 +2859,8 @@
       const strength = active && !lowPower ? 2 + 5 * Math.sqrt(power / peak) : 1;
       const direction = (side === 'left') === (flow === 'supply') ? 'right' : 'left';
       const tooltip = [`${mapping.series} · ${description}`];
-      if (fresh) tooltip.push(`Power: ${exactPower(flow === 'supply' ? power : -power)}`);
-      if (Number.isFinite(charge)) tooltip.push(`State of charge: ${charge}%`);
+      if (fresh) tooltip.push(`Power: ${tooltipPower(flow === 'supply' ? power : -power)}`);
+      if (Number.isFinite(charge)) tooltip.push(`State of charge: ${liveTooltipNumberFormat.format(charge)}%`);
       const symbol = Number.isFinite(charge)
         ? `<span class="energy-flow-charge" aria-label="State of charge ${Math.round(charge)} percent">${Math.round(charge)}%</span>`
         : symbols[role.key] ?? '';
@@ -2882,9 +2883,9 @@
     const supplyShare = total > 0 ? (100 * totals.supply / total).toFixed(2) : 50;
     const difference = totals.supply - totals.use;
     const busTooltip = freshCount ? [
-      `Supply: ${exactPower(totals.supply)}`,
-      `Use: ${exactPower(totals.use)}`,
-      ...(freshCount === readings.length ? [`Supply − use: ${exactPower(difference)}`] : ['Partial readings']),
+      `Supply: ${tooltipPower(totals.supply)}`,
+      `Use: ${tooltipPower(totals.use)}`,
+      ...(freshCount === readings.length ? [`Supply − use: ${tooltipPower(difference)}`] : ['Partial readings']),
     ].join('\n') : 'No recent power readings';
     const signedDifference = Math.abs(difference) < 0.005 ? '0.00 kW' : `${difference > 0 ? '+' : '−'}${powerLabel(Math.abs(difference))}`;
     setPanelTitleMeta(cfg.id, `${freshCount}/${readings.length} meters live`);
