@@ -2489,6 +2489,28 @@
     };
   }
 
+  const overviewSliderHeight = 12;
+  const overviewSliderStyle = {
+    type: 'slider', xAxisIndex: 0, height: overviewSliderHeight, showDetail: false,
+    showDataShadow: false, backgroundColor: 'transparent', borderColor: '#556476',
+    fillerColor: 'rgba(86, 207, 255, 0.37)',
+    brushStyle: { color: 'rgba(255, 218, 112, 0.78)' },
+    handleStyle: { color: '#b0eeff', borderColor: '#52c9ff' },
+    moveHandleStyle: { color: '#859ab1' },
+    emphasis: {
+      handleStyle: { color: '#fff3b7', borderColor: '#ffd166' },
+      moveHandleStyle: { color: '#ffd166' },
+    },
+  };
+
+  function overviewTrackCenter(instance, left, bottom, height) {
+    // Refresh the group's transform before measuring, including during legend events.
+    const zoom = instance.getModel()?.getComponent('dataZoom');
+    const sliderGroup = zoom && instance.getViewOfComponentModel(zoom)?._displayables?.sliderGroup;
+    sliderGroup?.getComputedTransform();
+    return sliderGroup?.transformCoordToGlobal(0, height / 2) ?? [left, instance.getHeight() - bottom - height / 2];
+  }
+
   function energyBalanceOverview(cfg) {
     const { stacks, count, sliderHeight, sliderBottom } = cfg.balanceOverview;
     const width = energyBalancePlotWidth(cfg);
@@ -2507,13 +2529,7 @@
       upper[column] = Math.max(upper[column], supply);
       lower[column] = Math.min(lower[column], use);
     }
-    // Refresh the group's transform before measuring, including during legend events.
-    const zoom = cfg.instance.getModel().getComponent('dataZoom');
-    const sliderGroup = cfg.instance.getViewOfComponentModel(zoom)?._displayables?.sliderGroup;
-    sliderGroup?.getComputedTransform();
-    const trackCenter = sliderGroup?.transformCoordToGlobal(0, sliderHeight / 2);
-    const left = trackCenter?.[0] ?? energyBalanceMargins.left;
-    const midpoint = trackCenter?.[1] ?? cfg.instance.getHeight() - sliderBottom - sliderHeight / 2;
+    const [left, midpoint] = overviewTrackCenter(cfg.instance, energyBalanceMargins.left, sliderBottom, sliderHeight);
     const peak = Math.max(Math.max(...upper), -Math.min(...lower));
     const scale = peak > 0 ? (sliderHeight / 2 - 1) / peak : 0;
     const x = (index) => left + (index + 0.5) * width / columns;
@@ -2591,7 +2607,7 @@
     if (legendNames.supply.length) legends.push(energyBalanceLegend(cfg, legendNames.supply, 'top'));
     if (legendNames.use.length) legends.push(energyBalanceLegend(cfg, legendNames.use, 'bottom'));
     const bottomLegendHeight = legendNames.use.length ? 16 + energyBalanceLegendBottomGap : 0;
-    const sliderHeight = 12;
+    const sliderHeight = overviewSliderHeight;
     const sliderGap = 8;
     const sliderBottom = bottomLegendHeight + sliderGap;
     cfg.balanceOverview = { stacks, count, sliderHeight, sliderBottom };
@@ -2603,18 +2619,9 @@
         top: 46, bottom: 24 + sliderBottom + sliderHeight,
       },
       dataZoom: [{
-        type: 'slider', xAxisIndex: 0, startValue: count - visibleCount, endValue: count - 1,
+        ...overviewSliderStyle, startValue: count - visibleCount, endValue: count - 1,
         maxValueSpan: visibleCount - 1, left: energyBalanceMargins.left, right: energyBalanceMargins.right,
-        height: sliderHeight, bottom: sliderBottom, showDetail: false,
-        showDataShadow: false, backgroundColor: 'transparent', borderColor: '#556476',
-        fillerColor: 'rgba(86, 207, 255, 0.37)',
-        brushStyle: { color: 'rgba(255, 218, 112, 0.78)' },
-        handleStyle: { color: '#b0eeff', borderColor: '#52c9ff' },
-        moveHandleStyle: { color: '#859ab1' },
-        emphasis: {
-          handleStyle: { color: '#fff3b7', borderColor: '#ffd166' },
-          moveHandleStyle: { color: '#ffd166' },
-        },
+        bottom: sliderBottom,
       }],
       xAxis: {
         type: 'category', data: edges.slice(0, -1),
@@ -3470,6 +3477,8 @@
   async function refreshHeatmap(id) {
     const cfg = charts.get(id);
     if (!cfg || cfg.kind !== 'heatmap' || !cfg.instance || !(cfg.hostEl instanceof HTMLElement)) return;
+    const revision = (cfg.chartRevision ?? 0) + 1;
+    cfg.chartRevision = revision;
     setPanelBusy(id, true);
     try {
       const panelName = cfg.label || `Heatmap ${id}`;
@@ -3477,7 +3486,9 @@
       updateHeatmapSeriesSelect(id);
       const { end } = getRange();
       await ensureInverterNames(cfg.series);
+      if (charts.get(id) !== cfg || cfg.chartRevision !== revision) return;
       if (!cfg.series.length || !cfg.activeSeries) {
+        cfg.chartNavigator = null;
         setPanelTitleMeta(id, '');
         cfg.instance.clear();
         cfg.instance.setOption({
@@ -3494,7 +3505,8 @@
       const gridLeft = 50;
       const gridRight = 50;
       const gridTop = 8;
-      const gridBottom = 24;
+      const sliderBottom = 8;
+      const gridBottom = 24 + overviewSliderHeight + sliderBottom;
       const plotHeight = Math.max(cellsPerDay, cfg.hostEl.clientHeight - gridTop - gridBottom);
       const plotWidth = Math.max(24, cfg.hostEl.clientWidth - gridLeft - gridRight);
       const targetCellSize = plotHeight / cellsPerDay;
@@ -3509,7 +3521,21 @@
       })();
       const fetchGranularity = granularityLabelShort(fetchGranularityMs);
       const fixedDays = heatmapXRangeDays(cfg.xRangeMode);
-      const dayColumns = fixedDays === null ? autoDayColumns : Math.max(1, fixedDays);
+      const defaultColumns = fixedDays === null ? autoDayColumns : Math.max(1, fixedDays);
+      const dayBoundary = (time, shift = 0) => {
+        if (!useDst) return fixedOffsetDayStartUtcMs(time, fixedOffsetMinutes) + shift * dayMs;
+        const date = new Date(time);
+        date.setDate(date.getDate() + shift);
+        return date.setHours(0, 0, 0, 0);
+      };
+      const defaultEnd = dayBoundary(end, 1);
+      const defaultStart = dayBoundary(end, 1 - defaultColumns);
+      const navigator = chartNavigator(cfg, defaultStart, defaultEnd, [cfg.activeSeries], cfg.xRangeMode);
+      navigator.maxSpan = defaultEnd - defaultStart;
+      const selectedEnd = navigator.selection.end - 1;
+      const visibleEnd = dayBoundary(selectedEnd, 1);
+      const selectedDays = Math.round((visibleEnd - dayBoundary(navigator.selection.start)) / dayMs);
+      const dayColumns = Math.min(defaultColumns, Math.max(1, selectedDays));
       const dayStarts = [];
       const dayIndexByKey = new Map();
       const xLabels = [];
@@ -3518,9 +3544,8 @@
         return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       };
       let visibleStart;
-      let visibleEnd;
       if (useDst) {
-        const rightDay = new Date(end);
+        const rightDay = new Date(selectedEnd);
         rightDay.setHours(0, 0, 0, 0);
         for (let back = dayColumns - 1; back >= 0; back -= 1) {
           const d = new Date(rightDay);
@@ -3532,14 +3557,8 @@
           xLabels.push(`${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
         }
         visibleStart = dayStarts[0];
-        const nextDay = new Date(rightDay);
-        nextDay.setDate(nextDay.getDate() + 1);
-        nextDay.setHours(0, 0, 0, 0);
-        visibleEnd = nextDay.getTime();
       } else {
-        const rightDayStartMs = fixedOffsetDayStartUtcMs(Number(end), fixedOffsetMinutes);
-        visibleStart = rightDayStartMs - (dayColumns - 1) * dayMs;
-        visibleEnd = rightDayStartMs + dayMs;
+        visibleStart = visibleEnd - dayColumns * dayMs;
         for (let i = 0; i < dayColumns; i += 1) {
           const dayStartMs = visibleStart + i * dayMs;
           dayStarts.push(dayStartMs);
@@ -3558,6 +3577,7 @@
       const reqT0 = performance.now();
       appendConsoleLine(`heatmap ${id} request start series=${cfg.activeSeries} days=${dayColumns} granularity=${fetchGranularity} cells=${cellsPerDay}`);
       const resp = await apiJson(`/events?${q}`);
+      if (charts.get(id) !== cfg || cfg.chartRevision !== revision) return;
       const reqMs = Math.round(performance.now() - reqT0);
       const points = Array.isArray(resp && resp.points) ? resp.points : [];
       appendConsoleLine(`heatmap ${id} request done points=${points.length} elapsed=${reqMs}ms`);
@@ -3655,6 +3675,7 @@
       const visualMax = maxColorValue === null ? 1 : maxColorValue;
 
       setPanelTitleMeta(id, showRefreshDurationDebug ? `${reqMs} ms` : '');
+      navigator.layout = { left: gridLeft, right: gridRight, bottom: sliderBottom };
       cfg.instance.setOption({
         backgroundColor: 'transparent',
         animation: false,
@@ -3666,26 +3687,24 @@
             return `${htmlEscape(displaySeriesName(cfg.activeSeries))}<br/>${xLabels[x] || ''} ${yLabels[y] || ''}<br/>${formatValueWithUnit(params.value[3], displayRule.unit, displayRule.decimals)}`;
           },
         },
-        grid: {
+        ...categoryOverviewOptions(navigator, {
           left: gridLeft,
           right: gridRight,
           top: gridTop,
           bottom: gridBottom,
-        },
-        xAxis: {
+        }, {
           type: 'category',
           data: xLabels,
           axisLine: { lineStyle: { color: '#4d5b70' } },
           axisLabel: { color: '#aebbc9', interval: 'auto' },
           splitArea: { show: false },
-        },
-        yAxis: {
+        }, [{
           type: 'category',
           data: yLabels,
           inverse: true,
           axisLine: { lineStyle: { color: '#4d5b70' } },
           axisLabel: { color: '#aebbc9' },
-        },
+        }]),
         visualMap: {
           min: visualMin,
           max: visualMax,
@@ -3717,6 +3736,7 @@
           },
         }],
       }, true);
+      drawChartOverview(cfg);
       appendConsoleLine(`heatmap ${id} refresh done name="${panelName}" days=${dayColumns} points=${heatData.length}`);
     } finally {
       setPanelBusy(id, false);
@@ -3726,12 +3746,16 @@
   async function refreshBar(id) {
     const cfg = charts.get(id);
     if (!cfg || cfg.kind !== 'bar' || !cfg.instance || !(cfg.hostEl instanceof HTMLElement)) return;
+    const revision = (cfg.chartRevision ?? 0) + 1;
+    cfg.chartRevision = revision;
     setPanelBusy(id, true);
     try {
       const panelName = cfg.label || `Bar ${id}`;
       appendConsoleLine(`bar ${id} refresh start name="${panelName}" series=${cfg.series.length}`);
       await ensureInverterNames(cfg.series);
+      if (charts.get(id) !== cfg || cfg.chartRevision !== revision) return;
       if (!cfg.series.length) {
+        cfg.chartNavigator = null;
         setPanelTitleMeta(id, '');
         cfg.instance.clear();
         cfg.instance.setOption({
@@ -3754,10 +3778,14 @@
       const plotWidth = Math.max(80, cfg.hostEl.clientWidth - 48);
       const groupWidthPx = enabledSeriesCount * barWidthPx + Math.max(0, enabledSeriesCount - 1) * barGapPx;
       const slotWidthPx = Math.max(10, groupWidthPx + barGroupGapPx);
-      const slotCount = Math.max(1, Math.floor(plotWidth / slotWidthPx));
+      const defaultSlots = Math.max(1, Math.floor(plotWidth / slotWidthPx));
       // Use exclusive end at the *next* interval boundary so the current
       // open interval (e.g. today) is included in the bar window.
-      const visibleEnd = (Math.floor(Number(end) / intervalMs) + 1) * intervalMs;
+      const defaultEnd = (Math.floor(Number(end) / intervalMs) + 1) * intervalMs;
+      const navigator = chartNavigator(cfg, defaultEnd - defaultSlots * intervalMs, defaultEnd, cfg.series, interval);
+      navigator.maxSpan = defaultSlots * intervalMs;
+      const visibleEnd = Math.ceil(navigator.selection.end / intervalMs) * intervalMs;
+      const slotCount = Math.min(defaultSlots, Math.max(1, Math.ceil((visibleEnd - navigator.selection.start) / intervalMs)));
       const visibleStart = visibleEnd - slotCount * intervalMs;
       const fetchEnd = visibleEnd + intervalMs;
       const fetchStart = visibleStart;
@@ -3773,6 +3801,7 @@
       const reqT0 = performance.now();
       appendConsoleLine(`bar ${id} request start batch series=${cfg.series.length} enabled=${enabledSeriesCount} interval=${interval} slots=${slotCount} minPoints=${minPoints} granularity=${granularity}`);
       const batchResp = await apiJson(`/events?${q}`);
+      if (charts.get(id) !== cfg || cfg.chartRevision !== revision) return;
       const reqMs = Math.round(performance.now() - reqT0);
       const eventItems = Array.isArray(batchResp && batchResp.events)
         ? batchResp.events
@@ -3983,6 +4012,8 @@
       const gridLeft = 8 + Math.floor((axisCount + 1) / 2) * axisSlot;
       const gridRight = 8 + Math.floor(axisCount / 2) * axisSlot;
       const gridTop = 12;
+      const sliderBottom = 8;
+      navigator.layout = { left: gridLeft, right: gridRight, bottom: sliderBottom };
       const displayRuleByLegendName = new Map();
       for (const s of seriesDefs) {
         if (!displayRuleByLegendName.has(s.displayName)) {
@@ -4027,13 +4058,12 @@
             return lines.join('<br/>');
           },
         },
-        grid: {
+        ...categoryOverviewOptions(navigator, {
           left: gridLeft,
           right: gridRight,
           top: gridTop,
-          bottom: 24,
-        },
-        xAxis: {
+          bottom: 24 + overviewSliderHeight + sliderBottom,
+        }, {
           type: 'category',
           data: xTimestamps,
           axisLine: { lineStyle: { color: '#4d5b70' } },
@@ -4042,8 +4072,7 @@
             interval: 'auto',
             formatter: (value, idx) => formatBarAxisTickLabel(Number(value), interval, Number(idx || 0)),
           },
-        },
-        yAxis: yAxes,
+        }, yAxes),
         series: seriesDefs.map((s) => ({
           name: s.displayName,
           type: 'bar',
@@ -4067,6 +4096,7 @@
           yAxisIndex: axisIndexByKey.get(s.axisKey) || 0,
         })),
       }, true);
+      drawChartOverview(cfg);
 
       setPanelTitleMeta(id, showRefreshDurationDebug ? `${reqMs} ms` : '');
       appendConsoleLine(`bar ${id} refresh done name="${panelName}" series=${seriesDefs.length} slots=${slotCount}`);
@@ -4491,17 +4521,152 @@
     }
   }
 
+  function chartOverviewData(eventItems) {
+    let first = Infinity;
+    const series = eventItems.map(({ series: name, points, granularityMs }) => {
+      let peak = 0;
+      const samples = [];
+      for (const point of points ?? []) {
+        const { timestamp } = point;
+        const low = point.min ?? point.avg ?? point.value;
+        const high = point.max ?? point.avg ?? point.value;
+        if (!Number.isFinite(timestamp) || !Number.isFinite(low) || !Number.isFinite(high)) continue;
+        first = Math.min(first, timestamp);
+        peak = Math.max(peak, Math.abs(low), Math.abs(high));
+        samples.push({ timestamp, low, high });
+      }
+      return { name, samples, peak: peak || 1, granularityMs };
+    });
+    return { first, series };
+  }
+
+  function drawChartOverview(cfg) {
+    const navigator = cfg.chartNavigator;
+    if (!navigator?.layout) return;
+    const { left, right, bottom } = navigator.layout;
+    const width = Math.max(1, cfg.instance.getWidth() - left - right);
+    const columns = Math.min(320, Math.max(1, Math.floor(width)));
+    const above = new Float64Array(columns);
+    const below = new Float64Array(columns);
+    const span = navigator.end - navigator.historyStart;
+    if (span <= 0) return;
+    // Normalize each series separately so different units can share the preview.
+    for (const { name, samples, peak, granularityMs } of navigator.overview?.series ?? []) {
+      if (cfg.legendEnabledBySeries?.[name] === false) continue;
+      const maxGap = granularityMs > 0 ? 3 * granularityMs : span / 30;
+      let previous = null;
+      for (const { timestamp, low, high } of samples) {
+        const column = Math.min(columns - 1, Math.floor((timestamp - navigator.historyStart) / span * columns));
+        if (column < 0 || timestamp > navigator.end) continue;
+        if (previous && timestamp - previous.timestamp <= maxGap) {
+          for (let index = previous.column + 1; index < column; index += 1) {
+            const fraction = (index - previous.column) / (column - previous.column);
+            above[index] = Math.max(above[index], (previous.high + (high - previous.high) * fraction) / peak);
+            below[index] = Math.min(below[index], (previous.low + (low - previous.low) * fraction) / peak);
+          }
+        }
+        above[column] = Math.max(above[column], high / peak);
+        below[column] = Math.min(below[column], low / peak);
+        previous = { timestamp, column, low, high };
+      }
+    }
+    const [trackLeft, center] = overviewTrackCenter(cfg.instance, left, bottom, overviewSliderHeight);
+    const point = (value, column) => [
+      trackLeft + (column + 0.5) * width / columns,
+      center - value * (overviewSliderHeight / 2 - 1),
+    ];
+    cfg.instance.setOption({ graphic: [{
+      id: 'chart-envelope', type: 'polygon', silent: true, z: 3,
+      shape: { points: [...Array.from(above, point), ...Array.from(below, point).reverse()] },
+      style: { fill: '#39566e', stroke: '#92b4cb', lineWidth: 0.8 },
+    }] });
+  }
+
+  function chartNavigator(cfg, start, end, series = cfg.series, interval = '') {
+    const axisIndex = cfg.kind === 'chart' ? 0 : 1;
+    const scope = JSON.stringify([end, series, interval]);
+    const key = JSON.stringify([start, scope]);
+    const previous = cfg.chartNavigator;
+    if (previous?.key === key) return previous;
+    const historyLimit = Math.max(0, end - (end - start) * 20);
+    const navigator = { key, scope, end, axisIndex, historyStart: start, selection: { start, end }, overview: null };
+    if (previous?.scope === scope && previous.userSelection) {
+      const selectedEnd = previous.selection.end;
+      const selectedStart = Math.max(previous.selection.start, historyLimit, selectedEnd - (end - start));
+      if (selectedStart < selectedEnd) {
+        navigator.selection = { start: selectedStart, end: selectedEnd };
+        navigator.historyStart = Math.max(historyLimit, Math.min(start, previous.historyStart));
+        navigator.overview = previous.overview;
+        navigator.userSelection = true;
+      }
+    }
+    cfg.chartNavigator = navigator;
+    if (end <= start) return navigator;
+    const params = new URLSearchParams({
+      start: String(historyLimit), end: String(end), minPoints: '180',
+    });
+    for (const name of series) params.append('series', name);
+    apiJson(`/events?${params}`).then((result) => {
+      if (charts.get(cfg.id) !== cfg || cfg.chartNavigator !== navigator) return;
+      navigator.overview = chartOverviewData(result.events || [result]);
+      if (navigator.overview.first < end) navigator.historyStart = navigator.overview.first;
+      if (!navigator.layout) return;
+      const selection = navigator.selection;
+      cfg.instance.setOption({
+        xAxis: axisIndex ? [{}, { min: navigator.historyStart }] : { min: navigator.historyStart },
+        dataZoom: [{ startValue: Math.max(navigator.historyStart, selection.start), endValue: selection.end }],
+      });
+      drawChartOverview(cfg);
+    }).catch((error) => console.error(`Could not load chart overview for panel ${cfg.id}`, error));
+    return navigator;
+  }
+
+  function categoryOverviewOptions(navigator, grid, xAxis, yAxes) {
+    const { left, right, bottom } = navigator.layout;
+    return {
+      grid: [grid, { left, right, bottom, height: 1 }],
+      xAxis: [xAxis, {
+        type: 'time', gridIndex: 1, show: false, min: navigator.historyStart, max: navigator.end,
+      }],
+      yAxis: [...yAxes, { gridIndex: 1, show: false }],
+      dataZoom: [{
+        ...overviewSliderStyle, xAxisIndex: navigator.axisIndex, left, right, bottom, realtime: false,
+        startValue: Math.max(navigator.historyStart, navigator.selection.start), endValue: navigator.selection.end,
+        maxValueSpan: navigator.maxSpan,
+      }],
+    };
+  }
+
+  function bindChartNavigator(id, instance, refresh) {
+    instance.on('datazoom', () => {
+      const navigator = charts.get(id)?.chartNavigator;
+      if (!navigator) return;
+      const [zoom] = instance.getOption().dataZoom;
+      const start = Math.round(Number(zoom.startValue));
+      const end = Math.round(Number(zoom.endValue));
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return;
+      if (start === navigator.selection.start && end === navigator.selection.end) return;
+      navigator.selection = { start, end };
+      navigator.userSelection = true;
+      refresh(id).catch(console.error);
+    });
+  }
+
   async function refreshChart(id) {
     const cfg = charts.get(id);
     if (!cfg || cfg.kind !== 'chart' || !cfg.instance) return;
+    const revision = (cfg.chartRevision ?? 0) + 1;
+    cfg.chartRevision = revision;
     setPanelBusy(id, true);
     try {
     const chartName = cfg.label || `Chart ${id}`;
     const refreshT0 = performance.now();
     appendConsoleLine(`chart ${id} refresh start name="${chartName}" series=${cfg.series.length}`);
-    const { start, end } = getRange();
+    const globalRange = getRange();
     await ensureInverterNames(cfg.series);
+    if (charts.get(id) !== cfg || cfg.chartRevision !== revision) return;
     if (!cfg.series.length) {
+      cfg.chartNavigator = null;
       setPanelTitleMeta(id, '');
       cfg.instance.clear();
       cfg.instance.setOption({
@@ -4512,6 +4677,8 @@
       return;
     }
 
+    const navigator = chartNavigator(cfg, globalRange.start, globalRange.end);
+    const { start, end } = navigator.selection;
     const minPoints = chartMinPointsForPanel(id);
     const granularity = normalizeChartGranularity(globalGranularity);
     const displaySeries = cfg.series.map((s) => displaySeriesName(s));
@@ -4528,6 +4695,7 @@
     const batchReqT0 = performance.now();
     appendConsoleLine(`chart ${id} request start batch series=${cfg.series.length} granularity=${granularity} minPoints=${minPoints}`);
     const batchResp = await apiJson(`/events?${batchQ}`);
+    if (charts.get(id) !== cfg || cfg.chartRevision !== revision) return;
     const eventItems = Array.isArray(batchResp && batchResp.events)
       ? batchResp.events
       : ((batchResp && typeof batchResp.series === 'string') ? [batchResp] : []);
@@ -4585,6 +4753,7 @@
         useLttbCandidates,
       };
     }));
+    if (charts.get(id) !== cfg || cfg.chartRevision !== revision) return;
 
     const axisOrder = [];
     const axisIndexByKey = new Map();
@@ -4720,6 +4889,9 @@
     const gridLeft = 8 + Math.floor((axisCount + 1) / 2) * axisSlot;
     const gridRight = 8 + Math.floor(axisCount / 2) * axisSlot;
     const gridTop = 12;
+    const sliderBottom = 8;
+    navigator.layout = { left: gridLeft, right: gridRight, bottom: sliderBottom };
+    if (!navigator.overview) navigator.overview = chartOverviewData(eventItems);
 
     cfg.instance.setOption({
       backgroundColor: 'transparent',
@@ -4758,12 +4930,16 @@
         left: gridLeft,
         right: gridRight,
         top: gridTop,
-        bottom: 30,
+        bottom: 30 + overviewSliderHeight + sliderBottom,
       },
+      dataZoom: [{
+        ...overviewSliderStyle, left: gridLeft, right: gridRight, bottom: sliderBottom,
+        startValue: Math.max(navigator.historyStart, start), endValue: end, realtime: false,
+      }],
       xAxis: {
         type: 'time',
-        min: start,
-        max: end,
+        min: navigator.historyStart,
+        max: navigator.end,
         axisLine: { lineStyle: { color: '#4d5b70' } },
         splitLine: { lineStyle: { color: '#2b3544' } },
       },
@@ -4802,6 +4978,7 @@
         };
       }),
     }, true);
+    drawChartOverview(cfg);
     appendConsoleLine(
       `chart ${id} refresh done name="${chartName}" series=${seriesResponses.length} axes=${axisCount} `
       + `elapsed=${Math.round(performance.now() - refreshT0)}ms`
@@ -5370,8 +5547,10 @@
       for (const rawName of list) {
         c.legendEnabledBySeries[rawName] = selected;
       }
+      drawChartOverview(c);
       appendConsoleLine(`chart ${id} legend ${selected ? 'enabled' : 'disabled'} name=${displayName}`);
     });
+    bindChartNavigator(id, instance, refreshChart);
     appendConsoleLine(`chart ${id} created series=${initialSeries.length}`);
 
     updateTitle(id);
@@ -5590,6 +5769,7 @@
       busyCount: 0,
       titleMeta: '',
     });
+    bindChartNavigator(id, instance, refreshHeatmap);
     updateHeatmapSeriesSelect(id);
     const paletteSelect = document.getElementById(`heatmap-palette-${id}`);
     if (paletteSelect instanceof HTMLSelectElement) {
@@ -5665,6 +5845,7 @@
       busyCount: 0,
       titleMeta: '',
     });
+    bindChartNavigator(id, instance, refreshBar);
     instance.on('legendselectchanged', (ev) => {
       const c = charts.get(id);
       if (!c || c.kind !== 'bar') return;
@@ -8370,6 +8551,7 @@
     charts.forEach((c) => {
       if ((c.kind === 'chart' || c.kind === 'duration' || c.kind === 'heatmap' || c.kind === 'bar' || c.kind === 'solarnoon' || c.kind === 'energy-balance') && c.instance) {
         c.instance.resize();
+        if (c.kind === 'chart') drawChartOverview(c);
       }
     });
     scheduleHeatmapLayoutRefresh();
@@ -8380,6 +8562,7 @@
     charts.forEach((c) => {
       if ((c.kind === 'chart' || c.kind === 'duration' || c.kind === 'heatmap' || c.kind === 'bar' || c.kind === 'solarnoon' || c.kind === 'energy-balance') && c.instance) {
         c.instance.resize();
+        if (c.kind === 'chart') drawChartOverview(c);
       }
     });
     scheduleHeatmapLayoutRefresh();

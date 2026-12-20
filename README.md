@@ -317,6 +317,10 @@ direction of power flow. The header's chart range controls the small meter
 charts. They show the last 15 minutes by default and can follow the dashboard's
 global range or be turned off.
 
+**Chart**, **Bar**, and **Heatmap** windows have an overview slider for local
+zooming and panning. It previews up to 20 times the initial visible span of
+available history. Moving the slider reloads data for that window.
+
 Use **Move Window** or **Copy Window** in a window's settings to send it to
 another saved dashboard with its current settings and grid size. Moving also
 saves the source dashboard's updated layout.
