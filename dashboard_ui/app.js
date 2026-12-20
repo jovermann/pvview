@@ -2335,14 +2335,11 @@
         select.value = cfg.deviceSides[select.dataset.role];
       }
     }
-    for (const [field, value] of [
-      ['energyMinBarWidth', cfg.minBarWidthPx], ['energyBarWidth', cfg.maxBarWidthPx], ['energyBarGap', cfg.barGapPx],
-    ]) {
+    for (const [field, value] of [['energyBarWidth', cfg.barWidthPx], ['energyBarGap', cfg.barGapPx]]) {
       const input = document.getElementById(field);
       input.disabled = !balance;
       if (balance) input.value = value;
     }
-    if (balance) document.getElementById('energyMinBarWidth').max = cfg.maxBarWidthPx;
     document.getElementById('energyWindowSettingsDialog').showModal();
   }
 
@@ -2397,15 +2394,13 @@
     const instance = live ? null : echarts.init(hostEl, null, { renderer: 'canvas' });
     const busName = typeof options.busName === 'string' ? options.busName.trim().slice(0, 60) : '';
     const disabledFlows = new Set(Array.isArray(options.disabledFlows) ? options.disabledFlows : []);
-    const maxBarWidthPx = normalizeBarWidthPx(options.maxBarWidthPx ?? 24);
     const deviceSides = Object.fromEntries(Object.entries(defaultEnergyDeviceSides).map(([role, fallback]) => {
       const side = options.deviceSides?.[role];
       return [role, side === 'left' || side === 'right' ? side : fallback];
     }));
     charts.set(id, {
       id, kind, node, panel, hostEl, instance, interval, chartRange, disabledFlows, deviceSides, revision: 0,
-      maxBarWidthPx,
-      minBarWidthPx: Math.min(maxBarWidthPx, normalizeBarWidthPx(options.minBarWidthPx ?? 4)),
+      barWidthPx: normalizeBarWidthPx(options.barWidthPx ?? 4),
       barGapPx: normalizeBarGapPx(options.barGapPx ?? 6),
       sourceResolution: ['auto', 'detailed', '1m', '5m', '15m'].includes(options.sourceResolution) ? options.sourceResolution : 'auto',
       iconSize: ['small', 'medium', 'large', 'extra-large', 'huge'].includes(options.iconSize) ? options.iconSize : 'medium',
@@ -2421,6 +2416,8 @@
     instance?.on('legendselectchanged', ({ name, selected }) => {
       if (selected[name]) disabledFlows.delete(name);
       else disabledFlows.add(name);
+      const cfg = charts.get(id);
+      if (cfg?.balanceOverview) instance.setOption({ graphic: energyBalanceOverview(cfg) });
     });
     if (!options.deferRefresh) {
       requestAnimationFrame(() => {
@@ -2492,13 +2489,53 @@
     };
   }
 
+  function energyBalanceOverview(cfg) {
+    const { stacks, count, sliderHeight, sliderBottom } = cfg.balanceOverview;
+    const width = energyBalancePlotWidth(cfg);
+    const columns = Math.min(count, Math.ceil(width));
+    const upper = new Float64Array(columns);
+    const lower = new Float64Array(columns);
+    const enabled = stacks.filter(({ name }) => !cfg.disabledFlows.has(name));
+    for (let index = 0; index < count; index += 1) {
+      let supply = 0;
+      let use = 0;
+      for (const { data } of enabled) {
+        supply += Math.max(0, data[index] ?? 0);
+        use += Math.min(0, data[index] ?? 0);
+      }
+      const column = Math.floor(index * columns / count);
+      upper[column] = Math.max(upper[column], supply);
+      lower[column] = Math.min(lower[column], use);
+    }
+    // Refresh the group's transform before measuring, including during legend events.
+    const zoom = cfg.instance.getModel().getComponent('dataZoom');
+    const sliderGroup = cfg.instance.getViewOfComponentModel(zoom)?._displayables?.sliderGroup;
+    sliderGroup?.getComputedTransform();
+    const trackCenter = sliderGroup?.transformCoordToGlobal(0, sliderHeight / 2);
+    const left = trackCenter?.[0] ?? energyBalanceMargins.left;
+    const midpoint = trackCenter?.[1] ?? cfg.instance.getHeight() - sliderBottom - sliderHeight / 2;
+    const peak = Math.max(Math.max(...upper), -Math.min(...lower));
+    const scale = peak > 0 ? (sliderHeight / 2 - 1) / peak : 0;
+    const x = (index) => left + (index + 0.5) * width / columns;
+    const y = (value) => midpoint - value * scale;
+    return [
+      { id: 'balance-envelope', type: 'polygon', silent: true, z: 3,
+        shape: { points: [
+          ...Array.from(upper, (value, index) => [x(index), y(value)]),
+          ...Array.from(lower, (value, index) => [x(index), y(value)]).reverse(),
+        ] },
+        style: { fill: '#39566e', stroke: '#92b4cb', lineWidth: 0.8 },
+      },
+    ];
+  }
+
   function renderEnergyBalance(cfg, edges, sources, result, resolution) {
     const byName = new Map(result.series.map((item) => [item.series, item.bins]));
-    const power = cfg.interval === 'power';
-    const unit = power ? 'kW' : 'kWh';
+    const unit = 'kWh';
     const count = edges.length - 1;
-    const bars = EnergyFlow.balanceBars(energyBalancePlotWidth(cfg), count, cfg.minBarWidthPx, cfg.maxBarWidthPx, cfg.barGapPx);
-    const scrollable = bars.visibleCount < count;
+    const plotWidth = energyBalancePlotWidth(cfg);
+    const visibleCount = Math.min(count, EnergyFlow.balanceCapacity(plotWidth, cfg.barWidthPx, cfg.barGapPx));
+    const leftPadding = Math.max(0, plotWidth - visibleCount * (cfg.barWidthPx + cfg.barGapPx));
     const coverage = Array.from({ length: count }, () => 1);
     const stacks = [];
     const legendNames = { supply: [], use: [] };
@@ -2517,10 +2554,9 @@
           continue;
         }
         hasData = true;
-        const scale = factor * (power ? EnergyFlow.hour / bin.coveredMs : 1);
         const [into, out] = EnergyFlow.directional(role, mapping, bin.positive, bin.negative);
-        supply.push(into * scale);
-        use.push(-out * scale);
+        supply.push(into * factor);
+        use.push(-out * factor);
       }
       for (const [flow, data, opposite] of [['supply', supply, use], ['use', use, supply]]) {
         const active = data.some((value) => value !== null && value !== 0);
@@ -2530,43 +2566,59 @@
         const name = role[flow];
         const opacity = flow === 'supply' ? 1 : 0.65;
         legendNames[flow].push(name);
-        stacks.push({ name, data, type: 'bar', stack: 'flows', stackStrategy: 'samesign', barWidth: bars.width, itemStyle: { color: mapping.color, opacity } });
+        stacks.push({ name, data, type: 'bar', stack: 'flows', stackStrategy: 'samesign', barWidth: cfg.barWidthPx, itemStyle: { color: mapping.color, opacity } });
       }
     }
     setPanelTitleMeta(cfg.id, resolution === 'detailed'
-      ? (power ? unit : `${unit} · estimated`) : `${unit} · ${resolution} average inputs`);
+      ? `${unit} · estimated` : `${unit} · ${resolution} average inputs`);
     energyWindowMessage(cfg, hasData ? '' : 'No power samples in the selected range.');
     // The status message can change the chart's size after ECharts initializes.
     if (cfg.instance.getWidth() !== cfg.hostEl.clientWidth || cfg.instance.getHeight() !== cfg.hostEl.clientHeight) {
       cfg.instance.resize();
     }
     const intervalFormatter = new Intl.DateTimeFormat(undefined,
-      ['minute', 'hour', 'power'].includes(cfg.interval)
-        ? { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
-          ...(power && edges[1] - edges[0] < 60000 ? { second: '2-digit' } : {}) }
+      ['minute', '10m', 'hour', '6h'].includes(cfg.interval)
+        ? { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
         : cfg.interval === 'year' ? { year: 'numeric' }
           : cfg.interval === 'month' ? { month: 'short', year: 'numeric' }
             : { month: 'short', day: 'numeric' });
+    const formatInterval = (value) => {
+      const date = new Date(Number(value));
+      if (cfg.interval === 'quarter') return `Q${Math.floor(date.getMonth() / 3) + 1} ${date.getFullYear()}`;
+      return intervalFormatter.format(date);
+    };
     const legends = [];
     if (legendNames.supply.length) legends.push(energyBalanceLegend(cfg, legendNames.supply, 'top'));
     if (legendNames.use.length) legends.push(energyBalanceLegend(cfg, legendNames.use, 'bottom'));
     const bottomLegendHeight = legendNames.use.length ? 16 + energyBalanceLegendBottomGap : 0;
     const sliderHeight = 12;
-    const sliderGap = 2;
+    const sliderGap = 8;
+    const sliderBottom = bottomLegendHeight + sliderGap;
+    cfg.balanceOverview = { stacks, count, sliderHeight, sliderBottom };
     cfg.instance.setOption({
       animation: false,
       legend: legends,
       grid: {
-        left: energyBalanceMargins.left + bars.leftPadding, right: energyBalanceMargins.right,
-        top: 46, bottom: 24 + bottomLegendHeight + (scrollable ? sliderHeight + sliderGap : 0),
+        left: energyBalanceMargins.left + leftPadding, right: energyBalanceMargins.right,
+        top: 46, bottom: 24 + sliderBottom + sliderHeight,
       },
-      dataZoom: scrollable ? [{
-        type: 'slider', xAxisIndex: 0, startValue: count - bars.visibleCount, endValue: count - 1,
-        zoomLock: true, height: sliderHeight, bottom: bottomLegendHeight + sliderGap, showDetail: false,
-      }] : [],
+      dataZoom: [{
+        type: 'slider', xAxisIndex: 0, startValue: count - visibleCount, endValue: count - 1,
+        maxValueSpan: visibleCount - 1, left: energyBalanceMargins.left, right: energyBalanceMargins.right,
+        height: sliderHeight, bottom: sliderBottom, showDetail: false,
+        showDataShadow: false, backgroundColor: 'transparent', borderColor: '#556476',
+        fillerColor: 'rgba(86, 207, 255, 0.37)',
+        brushStyle: { color: 'rgba(255, 218, 112, 0.78)' },
+        handleStyle: { color: '#b0eeff', borderColor: '#52c9ff' },
+        moveHandleStyle: { color: '#859ab1' },
+        emphasis: {
+          handleStyle: { color: '#fff3b7', borderColor: '#ffd166' },
+          moveHandleStyle: { color: '#ffd166' },
+        },
+      }],
       xAxis: {
         type: 'category', data: edges.slice(0, -1),
-        axisLabel: { color: '#aebbc9', formatter: (value) => intervalFormatter.format(Number(value)) },
+        axisLabel: { color: '#aebbc9', formatter: formatInterval },
       },
       yAxis: {
         type: 'value', name: unit,
@@ -2602,6 +2654,7 @@
       },
       series: stacks,
     }, true);
+    cfg.instance.setOption({ graphic: energyBalanceOverview(cfg) });
   }
 
   async function refreshEnergyBalance(id) {
@@ -2610,10 +2663,10 @@
     const revision = ++cfg.revision;
     const sources = energySourceMappings();
     const { start, end } = getRange();
-    const edges = EnergyFlow.balanceBoundaries(
-      cfg.interval, start, end, energyBalancePlotWidth(cfg), cfg.maxBarWidthPx, cfg.barGapPx,
-    );
+    const capacity = EnergyFlow.balanceCapacity(energyBalancePlotWidth(cfg), cfg.barWidthPx, cfg.barGapPx);
+    const edges = EnergyFlow.balanceBoundaries(cfg.interval, start, end, capacity);
     if (!sources.length || edges.length < 2) {
+      cfg.balanceOverview = null;
       cfg.instance.clear();
       energyWindowMessage(cfg, !sources.length ? 'Choose the shared power series.'
         : end > start ? 'Choose a shorter date range or a coarser interval.' : 'Choose a valid date range.');
@@ -2622,23 +2675,33 @@
     setPanelBusy(id, true);
     try {
       const resolution = EnergyFlow.sourceResolution(cfg.sourceResolution, cfg.interval);
-      const result = await apiJson('/energy-balance', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ series: sources.map((item) => item.mapping.series), boundaries: edges, sourceResolution: resolution }),
-      });
+      const series = sources.map(({ mapping }) => mapping.series);
+      const binsBySeries = new Map(series.map((name) => [name, []]));
+      let actualResolution = resolution;
+      // The server accepts at most 4,000 bins per request.
+      for (let offset = 0; offset < edges.length - 1; offset += 4000) {
+        const boundaries = edges.slice(offset, offset + 4001);
+        const result = await apiJson('/energy-balance', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ series, boundaries, sourceResolution: resolution }),
+        });
+        if (charts.get(id) !== cfg || cfg.revision !== revision) return;
+        for (const item of result.series) binsBySeries.get(item.series).push(...item.bins);
+        actualResolution = result.sourceResolution || actualResolution;
+      }
       if (charts.get(id) === cfg && cfg.revision === revision) {
-        // Keep the entire selected range and omit only added history without readings.
-        const firstSelected = edges.findIndex((time, index) => time <= start && edges[index + 1] > start);
-        const firstReading = result.series.reduce((first, item) => {
-          const index = item.bins.findIndex((bin) => bin.coveredMs > 0);
+        const firstReading = [...binsBySeries.values()].reduce((first, bins) => {
+          const index = bins.findIndex((bin) => bin.coveredMs > 0);
           return index < 0 ? first : Math.min(first, index);
-        }, firstSelected > 0 ? firstSelected : 0);
-        const visible = { series: result.series.map((item) => ({ ...item, bins: item.bins.slice(firstReading) })) };
-        renderEnergyBalance(cfg, edges.slice(firstReading), sources, visible, result.sourceResolution || 'detailed');
+        }, Infinity);
+        const first = Number.isFinite(firstReading) ? firstReading : Math.max(0, edges.length - 1 - capacity);
+        const visible = { series: [...binsBySeries].map(([name, bins]) => ({ series: name, bins: bins.slice(first) })) };
+        renderEnergyBalance(cfg, edges.slice(first), sources, visible, actualResolution);
       }
     } catch (error) {
       if (charts.get(id) === cfg && cfg.revision === revision) {
+        cfg.balanceOverview = null;
         cfg.instance.clear();
         energyWindowMessage(cfg, `Could not load power data. ${error.message}`);
       }
@@ -2654,14 +2717,10 @@
       minimum = Math.min(minimum, power);
       maximum = Math.max(maximum, power);
     }
-    if (maximum - minimum < 0.1) {
-      if (minimum === 0) maximum = 0.1;
-      else if (maximum === 0) minimum = -0.1;
-      else {
-        const middle = (minimum + maximum) / 2;
-        minimum = middle - 0.05;
-        maximum = middle + 0.05;
-      }
+    if (Math.max(maximum, -minimum) < 0.1) {
+      // Allow 0.1 kW on each side present in the readings, even when they cross zero.
+      if (maximum > 0 || minimum === 0) maximum = 0.1;
+      if (minimum < 0) minimum = -0.1;
     }
     // Choose the largest 1, 2 or 5 × power-of-ten tick on the dominant side.
     const magnitude = Math.max(maximum, -minimum);
@@ -5816,7 +5875,7 @@
       if (ch.type === 'energy-balance' || ch.type === 'live-energy') {
         addEnergyWindow(ch.type, {
           x: Number(ch.x), y: Number(ch.y), w: Number(ch.w), h: Number(ch.h),
-          interval: ch.interval, minBarWidthPx: ch.minBarWidthPx, maxBarWidthPx: ch.maxBarWidthPx, barGapPx: ch.barGapPx,
+          interval: ch.interval, barWidthPx: ch.barWidthPx ?? ch.minBarWidthPx, barGapPx: ch.barGapPx,
           sourceResolution: ch.sourceResolution, iconSize: ch.iconSize, meterLayout: ch.meterLayout,
           busName: ch.busName, busIcon: ch.busIcon, disabledFlows: ch.disabledFlows,
           deviceSides: ch.deviceSides, chartRange: ch.chartRange, deferRefresh: true,
@@ -6472,7 +6531,7 @@
         h: Number(nodeInfo.h || 4),
         ...(c.kind === 'energy-balance'
           ? {
-            interval: c.interval, minBarWidthPx: c.minBarWidthPx, maxBarWidthPx: c.maxBarWidthPx, barGapPx: c.barGapPx,
+            interval: c.interval, barWidthPx: c.barWidthPx, barGapPx: c.barGapPx,
             sourceResolution: c.sourceResolution, disabledFlows: [...c.disabledFlows],
           }
           : {
@@ -6902,9 +6961,6 @@
   });
 
   const energyWindowSettingsDialog = document.getElementById('energyWindowSettingsDialog');
-  const energyMinBarWidth = document.getElementById('energyMinBarWidth');
-  const energyMaxBarWidth = document.getElementById('energyBarWidth');
-  energyMaxBarWidth.addEventListener('input', () => { energyMinBarWidth.max = energyMaxBarWidth.value; });
   const energyBusIconSelect = document.getElementById('energyBusIcon');
   for (const [icon, [label, glyph]] of Object.entries(energyBusIcons)) {
     energyBusIconSelect.add(new Option(glyph ? `${glyph}  ${label}` : label, icon));
@@ -6916,8 +6972,7 @@
     event.preventDefault();
     const cfg = charts.get(activeEnergyWindowSettingsId);
     if (cfg?.kind === 'energy-balance') {
-      cfg.maxBarWidthPx = normalizeBarWidthPx(energyMaxBarWidth.value);
-      cfg.minBarWidthPx = Math.min(cfg.maxBarWidthPx, normalizeBarWidthPx(energyMinBarWidth.value));
+      cfg.barWidthPx = normalizeBarWidthPx(document.getElementById('energyBarWidth').value);
       cfg.barGapPx = normalizeBarGapPx(document.getElementById('energyBarGap').value);
       cfg.sourceResolution = document.getElementById('energySourceResolution').value;
       refreshEnergyBalance(cfg.id).catch(console.error);
@@ -7009,6 +7064,7 @@
       if (cfg?.kind === 'energy-balance') {
         cfg.disabledFlows.clear();
         cfg.instance.dispatchAction({ type: 'legendAllSelect' });
+        if (cfg.balanceOverview) cfg.instance.setOption({ graphic: energyBalanceOverview(cfg) });
       }
       return;
     }

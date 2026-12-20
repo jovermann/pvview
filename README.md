@@ -299,14 +299,15 @@ Add **Energy balance** for signed supply and use history or **Live power flow**
 for current directions and kW. The dashboard preselects recognizable power
 meters and gives each flow a distinct color. Open **Series** in either window to
 edit the meters, their signs, and colors. Both windows use the same mapping,
-saved with the dashboard. The history window supports kW and minute, hourly,
-daily, weekly, monthly, and yearly kWh. Set the minimum and maximum bar width
-and gap in the window settings. The minimum defaults to 4 px. When the bars
-do not all fit, use the slider beneath the chart to see earlier intervals.
-The chart adds earlier intervals when the selected range
-would leave room for more bars. Its totals are estimates from power samples,
+saved with the dashboard. Energy balance shows kWh in one-minute, ten-minute,
+hourly, six-hour, daily, weekly, monthly, quarterly, and yearly intervals.
+Set the bar width and gap in the window
+settings. Bars default to 4 px. The slider previews the supply and use envelope
+and loads up to twenty screens of bars ending at the dashboard's selected end
+time. The left edge stops at the first bar with data. Totals are estimates from power samples,
 and the tooltip indicates partial coverage. Auto source resolution uses
-1-minute averages for hourly bars, 5-minute averages for daily bars, and
+1-minute averages for ten-minute and hourly bars, 5-minute averages for
+six-hour and daily bars, and
 15-minute averages for longer bars. Select **Detailed** for one-second
 archives or raw inputs when short direction changes matter. The live
 window's settings also offer five icon sizes, a two-line or three-line layout,
