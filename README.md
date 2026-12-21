@@ -317,6 +317,26 @@ direction of power flow. The header's chart range controls the small meter
 charts. They show the last 15 minutes by default and can follow the dashboard's
 global range or be turned off.
 
+Add **Power states** to see separate strips for grid import, idle, and feed-in,
+battery charge states, and PV and generator production. It uses the shared
+energy series and colors. The title controls set the bin size and range, and
+the window settings control power thresholds, battery charge thresholds, and
+the power that gives full color. Stronger readings fade toward white. Each bin's
+mean power or charge selects one state per device. **Peak** and **Avg** shade
+the selected power state by the peak or average contribution in that
+direction. **Sum** uses the signed net average in kW. Battery shading uses mean
+charge in every mode.
+Long ranges use larger bins when needed. The status bar shows the bin size
+in use. The overview slider pans and zooms through available history. The
+finest bin depends on the visible span, with a limit of 10,000 bins.
+Battery strips always show state of charge. The timeline estimates
+the discharge floor from charge troughs and plateaus that coincide with grid
+import and rounds it up to a 5% step. When import lasts over an hour and
+charge settles at a higher level below full, the timeline can apply the raised
+floor back to the start of the import. Battery tooltips show the estimated
+threshold or the configured fallback. Window settings also let you use a
+fixed threshold.
+
 **Chart**, **Bar**, and **Heatmap** windows have an overview slider for local
 zooming and panning. It previews up to 20 times the initial visible span of
 available history. Moving the slider reloads data for that window.

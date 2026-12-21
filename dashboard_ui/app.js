@@ -11,7 +11,7 @@
     float: true,
     draggable: {
       handle: '.panel-header',
-      cancel: 'input,textarea,button,select,option,pre,.console-view,.chart,.heatmap,.stat-wrap,.stat-table',
+      cancel: 'input,textarea,button,select,option,pre,.console-view,.chart,.heatmap,.energy-state-view,.stat-wrap,.stat-table',
     },
   }, document.getElementById('dashboard'));
 
@@ -27,6 +27,9 @@
   let energyLiveRequest = null;
   let activeEnergyWindowSettingsId = null;
   const energyBalanceMargins = { left: 54, right: 12 };
+  const energyWindowTitles = {
+    'energy-balance': 'Energy balance', 'live-energy': 'Live power flow', 'energy-states': 'Power states',
+  };
   let chartCounter = 0;
   let activeChartId = null;
 
@@ -2317,15 +2320,23 @@
 
   function openEnergyWindowSettings(id) {
     const cfg = charts.get(id);
-    if (!cfg || (cfg.kind !== 'energy-balance' && cfg.kind !== 'live-energy')) return;
+    if (!cfg || !Object.hasOwn(energyWindowTitles, cfg.kind)) return;
     const balance = cfg.kind === 'energy-balance';
+    const live = cfg.kind === 'live-energy';
     activeEnergyWindowSettingsId = id;
-    document.getElementById('energyWindowSettingsTitle').textContent =
-      balance ? 'Energy balance settings' : 'Live power flow settings';
+    document.getElementById('energyWindowSettingsTitle').textContent = `${energyWindowTitles[cfg.kind]} settings`;
     document.getElementById('energyBarSettingsFields').hidden = !balance;
-    document.getElementById('energyLiveSettingsFields').hidden = balance;
+    document.getElementById('energyLiveSettingsFields').hidden = !live;
+    const stateFields = document.getElementById('energyStateSettingsFields');
+    stateFields.hidden = cfg.kind !== 'energy-states';
+    for (const input of stateFields.querySelectorAll('input')) {
+      input.disabled = stateFields.hidden;
+      input.setCustomValidity('');
+      if (!stateFields.hidden && input.type === 'checkbox') input.checked = cfg.stateSettings[input.dataset.setting];
+      else if (!stateFields.hidden) input.value = cfg.stateSettings[input.dataset.setting];
+    }
     document.getElementById('energySourceResolution').value = cfg.sourceResolution;
-    if (!balance) {
+    if (live) {
       document.getElementById('energyIconSize').value = cfg.iconSize;
       document.getElementById('energyMeterLayout').value = cfg.meterLayout;
       document.getElementById('energyBusName').value = cfg.busName;
@@ -2360,7 +2371,7 @@
     });
     const panel = document.createElement('div');
     panel.className = 'panel';
-    const title = live ? 'Live power flow' : 'Energy balance';
+    const title = energyWindowTitles[kind];
     const interval = Object.hasOwn(EnergyFlow.intervals, options.interval) ? options.interval : 'hour';
     const chartRange = Object.hasOwn(liveChartRanges, options.chartRange) ? options.chartRange : '15m';
     panel.innerHTML = `
@@ -2664,6 +2675,24 @@
     cfg.instance.setOption({ graphic: energyBalanceOverview(cfg) });
   }
 
+  async function fetchEnergyBins(series, edges, resolution, isCurrent) {
+    const binsBySeries = new Map(series.map((name) => [name, []]));
+    let actualResolution = resolution;
+    // The server accepts at most 4,000 bins per request.
+    for (let offset = 0; offset < edges.length - 1; offset += 4000) {
+      const boundaries = edges.slice(offset, offset + 4001);
+      const result = await apiJson('/energy-balance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ series, boundaries, sourceResolution: resolution }),
+      });
+      if (!isCurrent()) return null;
+      for (const item of result.series) binsBySeries.get(item.series).push(...item.bins);
+      actualResolution = result.sourceResolution || actualResolution;
+    }
+    return { binsBySeries, actualResolution };
+  }
+
   async function refreshEnergyBalance(id) {
     const cfg = charts.get(id);
     if (!cfg || cfg.kind !== 'energy-balance') return;
@@ -2683,20 +2712,9 @@
     try {
       const resolution = EnergyFlow.sourceResolution(cfg.sourceResolution, cfg.interval);
       const series = sources.map(({ mapping }) => mapping.series);
-      const binsBySeries = new Map(series.map((name) => [name, []]));
-      let actualResolution = resolution;
-      // The server accepts at most 4,000 bins per request.
-      for (let offset = 0; offset < edges.length - 1; offset += 4000) {
-        const boundaries = edges.slice(offset, offset + 4001);
-        const result = await apiJson('/energy-balance', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ series, boundaries, sourceResolution: resolution }),
-        });
-        if (charts.get(id) !== cfg || cfg.revision !== revision) return;
-        for (const item of result.series) binsBySeries.get(item.series).push(...item.bins);
-        actualResolution = result.sourceResolution || actualResolution;
-      }
+      const data = await fetchEnergyBins(series, edges, resolution, () => charts.get(id) === cfg && cfg.revision === revision);
+      if (!data) return;
+      const { binsBySeries, actualResolution } = data;
       if (charts.get(id) === cfg && cfg.revision === revision) {
         const firstReading = [...binsBySeries.values()].reduce((first, bins) => {
           const index = bins.findIndex((bin) => bin.coveredMs > 0);
@@ -2997,16 +3015,13 @@
         start: String(now - 600000), end: String(now), minPoints: '1', granularity: 'raw',
       });
       for (const { mapping } of sources) params.append('series', mapping.series);
-      const batteryPower = sources.find(({ role }) => role.key === 'battery')?.mapping.series;
-      const chargeSeries = batteryPower?.includes('/')
-        ? `${batteryPower.slice(0, batteryPower.lastIndexOf('/') + 1)}soc`
-        : batteryPower?.replace(/power(?:[ _-]?(?:w|kw|mw))?$/i, 'soc');
-      if (chargeSeries && chargeSeries !== batteryPower) params.append('series', chargeSeries);
+      const chargeSeries = EnergyFlow.batteryChargeSeries(sources.find(({ role }) => role.key === 'battery')?.mapping.series);
+      if (chargeSeries) params.append('series', chargeSeries);
       try {
         const result = await apiJson(`/events?${params}`);
         if (energyProfile !== profile) return;
         const names = new Map((result.events || [result]).map((item) => [item.series, item.points]));
-        const chargePoint = chargeSeries !== batteryPower ? EnergyFlow.latestPower(names.get(chargeSeries)) : null;
+        const chargePoint = EnergyFlow.latestPower(names.get(chargeSeries));
         const charge = applyDisplayScale(chargePoint?.power, effectiveDisplayRuleForSeries(chargeSeries, '%', 1));
         const readings = sources.map((item) => {
           const point = EnergyFlow.latestPower(names.get(item.mapping.series));
@@ -3034,10 +3049,438 @@
   }
 
   async function refreshEnergyWindows() {
-    if (!Array.from(charts.values()).some((panel) => panel.kind === 'energy-balance' || panel.kind === 'live-energy')) return;
+    const windows = Array.from(charts.values()).filter((panel) => Object.hasOwn(energyWindowTitles, panel.kind));
+    if (!windows.length) return;
     await initializeEnergyProfile();
-    const balances = Array.from(charts.values()).filter((panel) => panel.kind === 'energy-balance');
-    await Promise.all([...balances.map((panel) => refreshEnergyBalance(panel.id)), refreshLiveEnergy()]);
+    await Promise.all([
+      ...windows.filter((panel) => panel.kind === 'energy-balance').map((panel) => refreshEnergyBalance(panel.id)),
+      ...windows.filter((panel) => panel.kind === 'energy-states').map((panel) => refreshEnergyStates(panel.id)),
+      refreshLiveEnergy(),
+    ]);
+  }
+
+  const energyStateRanges = {
+    '1h': ['Last hour', 1], '3h': ['Last 3 hours', 3], '6h': ['Last 6 hours', 6], '12h': ['Last 12 hours', 12],
+    '24h': ['Last 24 hours', 24], '2d': ['Last 2 days', 48], '7d': ['Last 7 days', 168], '14d': ['Last 14 days', 336],
+    '30d': ['Last 30 days', 720], '3m': ['Last 3 months', 0, 3], '6m': ['Last 6 months', 0, 6],
+    '1y': ['Last year', 0, 12], '2y': ['Last 2 years', 0, 24], '3y': ['Last 3 years', 0, 36],
+    '5y': ['Last 5 years', 0, 60], '10y': ['Last 10 years', 0, 120],
+  };
+  const defaultStateSettings = {
+    gridIdleW: 10, producingW: 10, autoEmpty: true, emptyPct: 5, fullPct: 95, brightnessKw: 3, chargeSeries: '',
+  };
+  const energyStateModes = { peak: 'Peak', avg: 'Avg', sum: 'Sum' };
+
+  function normalizeStateSettings(settings = {}) {
+    const normalized = { ...defaultStateSettings };
+    for (const [key, minimum, maximum] of [
+      ['gridIdleW', 0, 1000000], ['producingW', 0, 1000000],
+      ['emptyPct', 0, 100], ['fullPct', 0, 100], ['brightnessKw', 0.01, 1000000],
+    ]) {
+      const value = settings?.[key];
+      if (Number.isFinite(value)) normalized[key] = Math.max(minimum, Math.min(maximum, value));
+    }
+    if (normalized.emptyPct >= normalized.fullPct) {
+      normalized.emptyPct = defaultStateSettings.emptyPct;
+      normalized.fullPct = defaultStateSettings.fullPct;
+    }
+    if (typeof settings?.chargeSeries === 'string') normalized.chargeSeries = settings.chargeSeries.trim();
+    if (typeof settings?.autoEmpty === 'boolean') normalized.autoEmpty = settings.autoEmpty;
+    return normalized;
+  }
+
+  function addEnergyStateWindow(options = {}) {
+    const id = String(++chartCounter);
+    const widget = document.createElement('div');
+    widget.innerHTML = '<div class="grid-stack-item-content"></div>';
+    const node = grid.addWidget(widget, {
+      x: Number.isFinite(options.x) ? options.x : undefined,
+      y: Number.isFinite(options.y) ? options.y : undefined,
+      w: options.w || 12, h: options.h || 4,
+    });
+    const panel = document.createElement('div');
+    panel.className = 'panel';
+    panel.innerHTML = `
+      <div class="panel-header">
+        <div class="panel-title-wrap">
+          <div class="panel-title" id="title-${id}">Power states</div>
+          <div class="panel-title-meta" id="titlemeta-${id}"></div>
+        </div>
+        <div class="panel-actions">
+          <span class="panel-spinner" id="spinner-${id}" aria-hidden="true"></span>
+          <select class="heatmap-series-select" aria-label="Power states aggregation" title="Value per bin" data-action="state-mode" data-id="${id}">
+            ${Object.entries(energyStateModes).map(([key, label]) => `<option value="${key}">${label}</option>`).join('')}
+          </select>
+          <select class="heatmap-series-select" aria-label="Power states bin size" title="Bin size" data-action="state-bin" data-id="${id}">
+            ${Object.entries(EnergyFlow.stateBins).map(([key, [label]]) => `<option value="${key}">${label}</option>`).join('')}
+          </select>
+          <select class="heatmap-series-select" aria-label="Power states time range" title="Time range" data-action="state-range" data-id="${id}">
+            ${Object.entries(energyStateRanges).map(([key, [label]]) => `<option value="${key}">${label}</option>`).join('')}
+          </select>
+          <button type="button" class="icon-btn" data-action="energy-settings" title="Configure shared power series">Series</button>
+          <button type="button" class="settings-gadget" data-action="energy-window-settings" data-id="${id}" aria-label="Window settings" title="Settings">⚙️</button>
+        </div>
+      </div>
+      <div class="energy-state-view">
+        <div class="energy-state-layout">
+          <div class="energy-state-labels">
+            ${EnergyFlow.stateRows.map(({ role, label, states }) => `
+              <section class="energy-state-group" data-role="${role}">
+                <h3>${label}</h3>
+                ${states.map(([key, name]) => `<div class="energy-state-label" data-role="${role}" data-state="${key}">${name}</div>`).join('')}
+              </section>`).join('')}
+          </div>
+          <div class="energy-state-track">
+            <canvas tabindex="0" role="img" aria-label="Power states over time. Use arrow keys to inspect intervals and states."></canvas>
+            <div class="energy-state-cursor" hidden></div>
+            <div class="energy-state-tooltip" role="status" hidden></div>
+          </div>
+          <div class="energy-state-axis" aria-hidden="true"></div>
+          <div class="energy-state-slider" aria-label="Power states range slider" hidden></div>
+        </div>
+        <div class="energy-state-footer">
+          <div class="energy-state-status-group"><span class="energy-state-bin-status"></span><span class="energy-state-status" role="status"></span></div>
+          <span class="energy-state-key"><span class="energy-state-ramp" aria-hidden="true"></span><span></span></span>
+        </div>
+      </div>`;
+    node.querySelector('.grid-stack-item-content').appendChild(panel);
+    const stateBin = Object.hasOwn(EnergyFlow.stateBins, options.stateBin) ? options.stateBin : '1m';
+    const stateRange = Object.hasOwn(energyStateRanges, options.stateRange) ? options.stateRange : '24h';
+    const stateMode = Object.hasOwn(energyStateModes, options.stateMode) ? options.stateMode : 'peak';
+    panel.querySelector('[data-action="state-bin"]').value = stateBin;
+    panel.querySelector('[data-action="state-range"]').value = stateRange;
+    panel.querySelector('[data-action="state-mode"]').value = stateMode;
+    const hostEl = panel.querySelector('.energy-state-view');
+    const canvas = hostEl.querySelector('canvas');
+    const cfg = {
+      id, kind: 'energy-states', node, panel, hostEl, canvas, stateBin, stateRange, stateMode,
+      stateSettings: normalizeStateSettings(options.stateSettings), revision: 0,
+    };
+    charts.set(id, cfg);
+    bindEnergyStateCursor(cfg);
+    cfg.stateObserver = new ResizeObserver(() => {
+      drawEnergyStates(cfg);
+      const slider = hostEl.querySelector('.energy-state-slider');
+      if (cfg.instance && !slider.hidden && cfg.instance.getWidth() !== slider.clientWidth) {
+        cfg.instance.resize();
+        drawChartOverview(cfg);
+      }
+    });
+    cfg.stateObserver.observe(canvas);
+    if (!options.deferRefresh) initializeAndRefreshEnergyStates(id).catch(console.error);
+    return id;
+  }
+
+  async function initializeAndRefreshEnergyStates(id) {
+    await initializeEnergyProfile();
+    await refreshEnergyStates(id);
+  }
+
+  function energyStateRangeStart(range, end) {
+    const [, hours, months] = energyStateRanges[range];
+    if (months) {
+      const date = new Date(end);
+      const day = date.getDate();
+      date.setMonth(date.getMonth() - months, 1);
+      const lastDay = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+      return date.setDate(Math.min(day, lastDay));
+    }
+    return end - hours * 3600000;
+  }
+
+  function energyStateNavigator(cfg, names) {
+    const slider = cfg.hostEl.querySelector('.energy-state-slider');
+    slider.hidden = !names.length;
+    if (!names.length) {
+      cfg.chartNavigator = null;
+      return null;
+    }
+    if (!cfg.instance) {
+      cfg.instance = echarts.init(slider, null, { renderer: 'canvas' });
+      bindChartNavigator(cfg.id, cfg.instance, refreshEnergyStates);
+    } else if (cfg.instance.getWidth() !== slider.clientWidth) {
+      cfg.instance.resize();
+    }
+    // Keep a dragged selection anchored in time until the range preset changes.
+    const scope = JSON.stringify([cfg.stateRange, names]);
+    const previous = cfg.chartNavigator;
+    const now = nowMs();
+    if (previous?.stateScope === scope && (previous.userSelection || now - previous.end < 15000)) return previous;
+    const start = energyStateRangeStart(cfg.stateRange, now);
+    const navigator = chartNavigator(cfg, start, now, names, cfg.stateRange, energyStateRangeStart('10y', now));
+    navigator.stateScope = scope;
+    const layout = { left: 3, right: 3, bottom: 8 };
+    navigator.layout = layout;
+    cfg.instance.setOption({
+      animation: false,
+      grid: { ...layout, height: 1 },
+      xAxis: { type: 'time', show: false, min: navigator.historyStart, max: now },
+      yAxis: { show: false },
+      dataZoom: [{
+        ...overviewSliderStyle, ...layout, realtime: true, minValueSpan: 1000,
+        startValue: navigator.selection.start, endValue: navigator.selection.end,
+      }],
+    }, true);
+    drawChartOverview(cfg);
+    return navigator;
+  }
+
+  async function refreshEnergyStates(id) {
+    const cfg = charts.get(id);
+    if (cfg?.kind !== 'energy-states') return;
+    const revision = ++cfg.revision;
+    const sources = energySourceMappings().filter(({ role }) => role.key !== 'house' && role.key !== 'battery');
+    const chargeSeries = cfg.stateSettings.chargeSeries ||
+      EnergyFlow.batteryChargeSeries(energyProfile.battery.series);
+    const profile = energyProfile;
+    const settings = cfg.stateSettings;
+    const mode = cfg.stateMode;
+    const names = new Set(sources.map(({ mapping }) => mapping.series));
+    if (chargeSeries) names.add(chargeSeries);
+    const navigator = energyStateNavigator(cfg, [...names]);
+    const end = navigator?.selection.end ?? nowMs();
+    const start = navigator
+      ? Math.min(end - 1, Math.max(navigator.historyStart, navigator.selection.start))
+      : energyStateRangeStart(cfg.stateRange, end);
+    const plan = EnergyFlow.stateTimelinePlan(start, end, cfg.stateBin);
+    const key = `${cfg.stateRange}/${cfg.stateBin}/${mode}`;
+    const status = cfg.hostEl.querySelector('.energy-state-status');
+    cfg.hostEl.querySelector('.energy-state-bin-status').textContent =
+      `Bin size · ${EnergyFlow.stateBins[plan.bin][0].toLowerCase()}`;
+    status.textContent = names.size ? 'Loading power states…' : 'Choose the power series to display.';
+    if (cfg.stateData?.key !== key || cfg.stateData.profile !== profile || cfg.stateData.settings !== settings) {
+      cfg.stateData = null;
+      drawEnergyStates(cfg);
+    }
+    if (!names.size) return;
+    const gridSource = sources.find(({ role }) => role.key === 'grid');
+    const inferFloor = settings.autoEmpty && chargeSeries && gridSource;
+    const floorGranularity = end - start > 90 * 86400000 ? '1h' : '15m';
+    const floorStart = start - EnergyFlow.batteryFloorLookback;
+    // A zoomed historical range can end before a raised reserve settles.
+    const floorEnd = Math.min(nowMs(), end + 86400000);
+    const reuseHistory = inferFloor && plan.granularity === floorGranularity;
+    const params = new URLSearchParams({
+      start: String(reuseHistory ? floorStart : start), end: String(reuseHistory ? floorEnd : end),
+      granularity: plan.granularity, minPoints: '1',
+    });
+    for (const name of names) params.append('series', name);
+    setPanelBusy(id, true);
+    try {
+      const isCurrent = () => charts.get(id) === cfg && cfg.revision === revision;
+      const binWidth = EnergyFlow.stateBins[plan.bin][1];
+      const resolution = binWidth <= 300000 ? 'detailed' : binWidth <= 3600000 ? '1m' : end - start <= 90 * 86400000 ? '5m' : '15m';
+      const floorParams = new URLSearchParams({ start: String(floorStart), end: String(floorEnd), granularity: floorGranularity, minPoints: '1' });
+      if (inferFloor) {
+        floorParams.append('series', chargeSeries);
+        floorParams.append('series', gridSource.mapping.series);
+      }
+      const [result, aggregates, floorResult] = await Promise.all([
+        apiJson(`/events?${params}`),
+        mode === 'avg' && sources.length
+          ? fetchEnergyBins([...new Set(sources.map(({ mapping }) => mapping.series))], plan.edges, resolution, isCurrent)
+          : null,
+        inferFloor && !reuseHistory ? apiJson(`/events?${floorParams}`).catch(error => {
+          appendConsoleLine(`Battery floor history unavailable: ${error.message}`);
+          return null;
+        }) : null,
+      ]);
+      if (!isCurrent()) return;
+      const entries = result.events || [result];
+      const points = new Map(entries.map(({ series, points }) => [series, points]));
+      const chargeScale = applyDisplayScale(1, effectiveDisplayRuleForSeries(chargeSeries, '%', 1));
+      const floorPoints = reuseHistory ? points : new Map((floorResult?.events ?? []).map(({ series, points }) => [series, points]));
+      const floors = inferFloor ? EnergyFlow.estimateBatteryFloors(
+        floorPoints.get(chargeSeries), floorPoints.get(gridSource.mapping.series), chargeScale,
+        gridSource.role.positiveSupply !== gridSource.mapping.reverse ? gridSource.factor : -gridSource.factor,
+        granularityMsFromMode(floorGranularity), settings,
+      ) : undefined;
+      cfg.stateData = {
+        ...plan, key, profile, settings, mode,
+        ...EnergyFlow.stateTimelineData(
+          plan.edges, sources, points, chargeSeries, chargeScale, settings, mode,
+          aggregates?.binsBySeries, granularityMsFromMode(plan.granularity), floors,
+        ),
+      };
+      const hasIntegratedPower = [...(aggregates?.binsBySeries.values() ?? [])].some(bins => bins.some(bin => bin.coveredMs));
+      status.textContent = hasIntegratedPower || entries.some(({ points }) => points?.some(point => point.timestamp >= start && point.timestamp < end))
+        ? '' : 'No samples in this range.';
+      drawEnergyStates(cfg);
+    } catch (error) {
+      if (charts.get(id) === cfg && cfg.revision === revision) status.textContent = `Could not load power states. ${error.message}`;
+    } finally {
+      setPanelBusy(id, false);
+    }
+  }
+
+  function stateColorRamp(color) {
+    const rgb = [1, 3, 5].map(offset => parseInt(color.slice(offset, offset + 2), 16));
+    return Array.from({ length: 65 }, (_, level) => {
+      if (level <= 32) return rgbaFromHex(color, 0.32 + 0.68 * level / 32);
+      const tint = (level - 32) / 32;
+      return `rgb(${rgb.map(channel => Math.round(channel + (255 - channel) * tint)).join(',')})`;
+    });
+  }
+
+  function drawEnergyStates(cfg) {
+    const { canvas, hostEl, stateData } = cfg;
+    const rect = canvas.getBoundingClientRect();
+    const width = rect.width;
+    const height = rect.height;
+    if (!width || !height) return;
+    const rows = [...hostEl.querySelectorAll('.energy-state-label')].map((element) => {
+      const bounds = element.getBoundingClientRect();
+      return { ...element.dataset, label: element.textContent, y: bounds.top - rect.top, height: bounds.height };
+    });
+    const ratio = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    const context = canvas.getContext('2d');
+    context.scale(ratio, ratio);
+    for (const group of hostEl.querySelectorAll('.energy-state-group')) {
+      group.style.setProperty('--state-color', energyProfile[group.dataset.role].color);
+    }
+    for (const row of rows) {
+      context.fillStyle = '#172432';
+      context.fillRect(0, row.y + 1, width, row.height - 2);
+    }
+    const axis = hostEl.querySelector('.energy-state-axis');
+    axis.replaceChildren();
+    hostEl.querySelector('.energy-state-tooltip').hidden = true;
+    hostEl.querySelector('.energy-state-cursor').hidden = true;
+    cfg.stateFrame = { rows, width };
+    if (!stateData) return;
+    const { edges, values, mode } = stateData;
+    const start = edges[0];
+    const end = edges.at(-1);
+    const x = time => (time - start) / (end - start) * width;
+    const measurement = mode === 'sum' ? 'Net average power' : mode === 'avg' ? 'Average power' : 'Peak power';
+    hostEl.querySelector('.energy-state-key span:last-child').textContent = measurement;
+    const ramps = new Map(EnergyFlow.stateRows.map(({ role }) => [role, stateColorRamp(energyProfile[role].color)]));
+    // Share rounded bin edges so adjacent states cannot paint the same pixel.
+    const pixelEdges = edges.map(time => Math.round(x(time) * ratio) / ratio);
+    for (const { role, state, y, height } of rows) {
+      const bins = values.get(role).get(state);
+      const fixed = state === 'off' || state === 'idle';
+      const ramp = ramps.get(role);
+      let drawnFrom = 0;
+      let previous = -1;
+      for (let index = 0; index <= bins.length; index += 1) {
+        const column = pixelEdges[index];
+        if (column === pixelEdges[index + 1]) continue;
+        const power = bins[index] ?? -1;
+        const intensity = power / cfg.stateSettings.brightnessKw;
+        let level = -1;
+        if (power >= 0) {
+          if (role === 'battery') level = Math.round(Math.min(100, power) / 100 * 64);
+          else if (fixed) level = 10;
+          else if (intensity <= 1) level = Math.round(32 * Math.log10(1 + 9 * intensity));
+          else level = Math.min(64, 32 + Math.round(16 * Math.log2(intensity)));
+        }
+        if (level === previous) continue;
+        if (previous >= 0) {
+          context.fillStyle = ramp[previous];
+          context.fillRect(drawnFrom, y + 1, column - drawnFrom, height - 2);
+        }
+        drawnFrom = column;
+        previous = level;
+      }
+    }
+    const labelFormat = new Intl.DateTimeFormat(undefined, end - start <= 2 * 86400000
+      ? { hour: '2-digit', minute: '2-digit' }
+      : end - start < 370 * 86400000 ? { month: 'short', day: 'numeric' } : { month: 'short', year: 'numeric' });
+    const divisions = Math.min(edges.length - 1, 7, Math.max(2, Math.floor(width / 105)));
+    for (let index = 0; index <= divisions; index += 1) {
+      const time = edges[Math.round(index * (edges.length - 1) / divisions)];
+      const label = document.createElement('span');
+      label.textContent = labelFormat.format(time);
+      label.style.left = `${100 * x(time) / width}%`;
+      axis.appendChild(label);
+      context.fillStyle = '#b7ccdf33';
+      context.fillRect(x(time), 0, 1, height);
+    }
+  }
+
+  function bindEnergyStateCursor(cfg) {
+    const { canvas, hostEl } = cfg;
+    const tooltip = hostEl.querySelector('.energy-state-tooltip');
+    const cursor = hostEl.querySelector('.energy-state-cursor');
+    let activeBin = 0;
+    let activeRow = 0;
+    const hide = () => { tooltip.hidden = true; cursor.hidden = true; };
+    const show = (bin, rowIndex) => {
+      const { stateData, stateFrame } = cfg;
+      const row = stateFrame?.rows[rowIndex];
+      if (!row || !stateData) return hide();
+      activeBin = bin;
+      activeRow = rowIndex;
+      const { edges, values, meanCharge, floorByBin, mode, netPower } = stateData;
+      const { width } = stateFrame;
+      const roleValues = values.get(row.role);
+      const power = roleValues.get(row.state)[bin];
+      const mean = netPower.get(row.role)?.[bin];
+      const roleLabel = EnergyFlow.stateRows.find(({ role }) => role === row.role).label;
+      const details = [
+        `${roleLabel} · ${row.label}`,
+        `${new Date(edges[bin]).toLocaleString()} – ${new Date(edges[bin + 1]).toLocaleString()}`,
+      ];
+      if (power < 0) {
+        details.push([...roleValues.values()].some(state => state[bin] >= 0)
+          ? 'Bin mean selects another state' : row.role === 'battery' ? 'No charge samples' : 'No samples');
+      } else if (row.role !== 'battery') {
+        if (mode !== 'sum' && power > 0) {
+          details.push(`${mode === 'avg' ? 'Average' : 'Peak'} power: ${liveTooltipNumberFormat.format(power)} kW`);
+        }
+      }
+      if (Number.isFinite(mean)) {
+        details.push(`${mode === 'sum' ? 'Net average' : 'Bin mean'}: ${mean > 0 ? '+' : ''}${liveTooltipNumberFormat.format(mean)} kW`);
+      }
+      if (row.role === 'battery') {
+        if (Number.isFinite(meanCharge[bin])) {
+          details.push(`Mean charge: ${liveTooltipNumberFormat.format(meanCharge[bin])}%`);
+        }
+        const floor = floorByBin[bin];
+        const label = floor?.estimated ? (floor.fallback ? 'Estimated / fallback empty threshold' : 'Estimated empty threshold')
+          : cfg.stateSettings.autoEmpty ? 'Fallback empty threshold' : 'Manual empty threshold';
+        details.push(`${label}: ${liveTooltipNumberFormat.format(floor?.threshold ?? cfg.stateSettings.emptyPct)}%`);
+        if (floor?.raising) details.push('Raised floor inferred from sustained grid import');
+      }
+      tooltip.textContent = details.join('\n');
+      tooltip.hidden = false;
+      cursor.hidden = false;
+      const x = (edges[bin] - edges[0]) / (edges.at(-1) - edges[0]) * width;
+      cursor.style.left = `${x}px`;
+      tooltip.style.left = `${Math.max(0, Math.min(width - tooltip.offsetWidth, x + 10))}px`;
+      tooltip.style.top = `${Math.min(row.y, Math.max(0, canvas.clientHeight - tooltip.offsetHeight))}px`;
+    };
+    canvas.addEventListener('pointermove', (event) => {
+      const { stateData, stateFrame } = cfg;
+      if (!stateData || !stateFrame) return;
+      const { edges } = stateData;
+      const rect = canvas.getBoundingClientRect();
+      const time = edges[0] + (event.clientX - rect.left) / rect.width * (edges.at(-1) - edges[0]);
+      let left = 0;
+      let right = edges.length - 1;
+      while (right - left > 1) {
+        const middle = Math.floor((left + right) / 2);
+        if (edges[middle] <= time) left = middle;
+        else right = middle;
+      }
+      const y = event.clientY - rect.top;
+      show(left, stateFrame.rows.findIndex(row => row.y <= y && y < row.y + row.height));
+    });
+    canvas.addEventListener('pointerleave', hide);
+    canvas.addEventListener('blur', hide);
+    canvas.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') return hide();
+      if (!cfg.stateData || !cfg.stateFrame) return;
+      const offsets = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+      if (!Object.hasOwn(offsets, event.key)) return;
+      const [bin, row] = offsets[event.key];
+      event.preventDefault();
+      show(Math.max(0, Math.min(cfg.stateData.edges.length - 2, activeBin + bin)),
+        Math.max(0, Math.min(cfg.stateFrame.rows.length - 1, activeRow + row)));
+    });
   }
 
   function createStatPanel(id) {
@@ -4582,13 +5025,13 @@
     }] });
   }
 
-  function chartNavigator(cfg, start, end, series = cfg.series, interval = '') {
-    const axisIndex = cfg.kind === 'chart' ? 0 : 1;
+  function chartNavigator(cfg, start, end, series = cfg.series, interval = '', historyFloor = 0) {
+    const axisIndex = cfg.kind === 'chart' || cfg.kind === 'energy-states' ? 0 : 1;
     const scope = JSON.stringify([end, series, interval]);
     const key = JSON.stringify([start, scope]);
     const previous = cfg.chartNavigator;
     if (previous?.key === key) return previous;
-    const historyLimit = Math.max(0, end - (end - start) * 20);
+    const historyLimit = Math.max(historyFloor, end - (end - start) * 20);
     const navigator = { key, scope, end, axisIndex, historyStart: start, selection: { start, end }, overview: null };
     if (previous?.scope === scope && previous.userSelection) {
       const selectedEnd = previous.selection.end;
@@ -5972,8 +6415,9 @@
     const c = charts.get(id);
     if (!c) return;
     c.liveChartObserver?.disconnect();
+    c.stateObserver?.disconnect();
     appendConsoleLine(`panel ${id} removed type=${c.kind || 'unknown'}`);
-    if ((c.kind === 'chart' || c.kind === 'duration' || c.kind === 'heatmap' || c.kind === 'bar' || c.kind === 'solarnoon' || c.kind === 'energy-balance') && c.instance) {
+    if ((c.kind === 'chart' || c.kind === 'duration' || c.kind === 'heatmap' || c.kind === 'bar' || c.kind === 'solarnoon' || c.kind === 'energy-balance' || c.kind === 'energy-states') && c.instance) {
       c.instance.dispose();
     }
     if (consolePanelId === id) {
@@ -6062,7 +6506,7 @@
     return {
       version: 1,
       charts: chartList,
-      ...(energyProfileInitialized && chartList.some((panel) => panel.type === 'energy-balance' || panel.type === 'live-energy')
+      ...(energyProfileInitialized && chartList.some((panel) => Object.hasOwn(energyWindowTitles, panel.type))
         ? { energyFlows: energyProfile } : {}),
     };
   }
@@ -6078,6 +6522,10 @@
     const chartDefs = Array.isArray(dashboard.charts) ? dashboard.charts : [];
     for (const ch of chartDefs) {
       if (!ch || typeof ch !== 'object') continue;
+      if (ch.type === 'energy-states') {
+        addEnergyStateWindow({ ...ch, deferRefresh: true });
+        continue;
+      }
       if (ch.type === 'energy-balance' || ch.type === 'live-energy') {
         addEnergyWindow(ch.type, {
           x: Number(ch.x), y: Number(ch.y), w: Number(ch.w), h: Number(ch.h),
@@ -6728,6 +7176,13 @@
   function serializePanelForDashboard(c) {
     if (!c || typeof c !== 'object') return null;
     const nodeInfo = c.node && c.node.gridstackNode ? c.node.gridstackNode : {};
+    if (c.kind === 'energy-states') {
+      return {
+        type: c.kind, x: Number(nodeInfo.x || 0), y: Number(nodeInfo.y || 0),
+        w: Number(nodeInfo.w || 12), h: Number(nodeInfo.h || 4),
+        stateBin: c.stateBin, stateRange: c.stateRange, stateMode: c.stateMode, stateSettings: c.stateSettings,
+      };
+    }
     if (c.kind === 'energy-balance' || c.kind === 'live-energy') {
       return {
         type: c.kind,
@@ -6915,8 +7370,8 @@
       throw new Error('The target dashboard already has a Console window.');
     }
     const updated = { ...dashboard };
-    if (sourceEnergyFlows && (panel.type === 'energy-balance' || panel.type === 'live-energy')) {
-      const targetHasEnergyWindows = targetPanels.some((entry) => entry?.type === 'energy-balance' || entry?.type === 'live-energy');
+    if (sourceEnergyFlows && Object.hasOwn(energyWindowTitles, panel.type)) {
+      const targetHasEnergyWindows = targetPanels.some((entry) => Object.hasOwn(energyWindowTitles, entry?.type));
       const targetProfile = EnergyFlow.normalizeProfile(dashboard.energyFlows);
       if (targetHasEnergyWindows && JSON.stringify(targetProfile) !== JSON.stringify(sourceEnergyFlows) &&
           !window.confirm('Energy windows on the target dashboard share one set of series. Replace the target’s series settings with the source’s settings?')) {
@@ -7191,10 +7646,26 @@
         cfg.deviceSides[select.dataset.role] = select.value;
       }
       if (cfg.liveReadings) renderLiveEnergy(cfg, cfg.liveReadings, nowMs());
+    } else if (cfg?.kind === 'energy-states') {
+      const inputs = [...document.querySelectorAll('#energyStateSettingsFields input')];
+      const settings = Object.fromEntries(inputs.map(input => [
+        input.dataset.setting, input.type === 'checkbox' ? input.checked : input.type === 'number' ? input.valueAsNumber : input.value,
+      ]));
+      if (settings.emptyPct >= settings.fullPct) {
+        const full = document.getElementById('stateBatteryFull');
+        full.setCustomValidity('Full charge must be above the empty threshold.');
+        full.reportValidity();
+        return;
+      }
+      cfg.stateSettings = normalizeStateSettings(settings);
+      refreshEnergyStates(cfg.id).catch(console.error);
     }
     energyWindowSettingsDialog.close();
   });
   document.getElementById('energyWindowCancel').addEventListener('click', () => energyWindowSettingsDialog.close());
+  document.getElementById('energyStateSettingsFields').addEventListener('input', () => {
+    document.getElementById('stateBatteryFull').setCustomValidity('');
+  });
   document.getElementById('energyWindowRemove').addEventListener('click', () => {
     const id = activeEnergyWindowSettingsId;
     energyWindowSettingsDialog.close();
@@ -7257,6 +7728,7 @@
       else if (kind === 'console') createConsolePanel();
       else if (kind === 'cache-stats') createCacheStatsPanel();
       else if (kind === 'energy-balance' || kind === 'live-energy') addEnergyWindow(kind);
+      else if (kind === 'energy-states') addEnergyStateWindow();
       return;
     }
 
@@ -7473,6 +7945,19 @@
 
   document.addEventListener('change', (ev) => {
     const target = ev.target;
+    if (target instanceof HTMLSelectElement && ['state-bin', 'state-range', 'state-mode'].includes(target.dataset.action)) {
+      const cfg = charts.get(target.dataset.id);
+      if (cfg?.kind === 'energy-states') {
+        if (target.dataset.action === 'state-bin') cfg.stateBin = target.value;
+        else if (target.dataset.action === 'state-range') {
+          cfg.stateRange = target.value;
+          cfg.chartNavigator = null;
+        }
+        else cfg.stateMode = target.value;
+        initializeAndRefreshEnergyStates(cfg.id).catch(console.error);
+      }
+      return;
+    }
     if (target instanceof HTMLSelectElement && target.dataset.action === 'energy-interval') {
       const cfg = charts.get(target.dataset.id);
       if (cfg?.kind === 'energy-balance') {

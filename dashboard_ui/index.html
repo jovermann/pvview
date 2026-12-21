@@ -30,6 +30,7 @@
           <button class="add-menu-item" data-action="add-window" data-kind="console">Console</button>
           <button class="add-menu-item" data-action="add-window" data-kind="energy-balance">Energy balance</button>
           <button class="add-menu-item" data-action="add-window" data-kind="live-energy">Live power flow</button>
+          <button class="add-menu-item" data-action="add-window" data-kind="energy-states">Power states</button>
           <button class="add-menu-item" data-action="add-window" data-kind="cache-stats">Cache stats</button>
         </div>
       </div>
@@ -513,6 +514,22 @@
           <legend>Device placement</legend>
         </fieldset>
       </div>
+      <div id="energyStateSettingsFields" class="settings-grid" hidden>
+        <label for="stateGridIdle">Grid idle below (W)</label>
+        <div><input id="stateGridIdle" type="number" min="0" max="1000000" step="1" data-setting="gridIdleW"></div>
+        <label for="stateProducing">PV / generator active from (W)</label>
+        <div><input id="stateProducing" type="number" min="0" max="1000000" step="1" data-setting="producingW"></div>
+        <label for="stateBatteryAuto">Estimate battery discharge floor</label>
+        <div><input id="stateBatteryAuto" type="checkbox" data-setting="autoEmpty"></div>
+        <label for="stateBatteryEmpty">Fallback or manual empty threshold (%)</label>
+        <div><input id="stateBatteryEmpty" type="number" min="0" max="100" step="0.1" data-setting="emptyPct"></div>
+        <label for="stateBatteryFull">Battery full at or above (%)</label>
+        <div><input id="stateBatteryFull" type="number" min="0" max="100" step="0.1" data-setting="fullPct"></div>
+        <label for="stateBatteryCharge">Battery charge series</label>
+        <div><input id="stateBatteryCharge" type="text" placeholder="Auto from battery power" data-setting="chargeSeries"></div>
+        <label for="stateFullBrightness">Full color at (kW)</label>
+        <div><input id="stateFullBrightness" type="number" min="0.01" max="1000000" step="0.01" data-setting="brightnessKw"></div>
+      </div>
       <menu>
         <button id="energyWindowRemove" type="button" class="btn danger menu-left">Remove Window</button>
         <button type="button" class="btn" data-window-transfer="move">Move Window</button>
@@ -526,7 +543,7 @@
   <dialog id="energySettingsDialog" class="modal">
     <form id="energySettingsForm" method="dialog" class="modal-content">
       <h2>Energy flow series</h2>
-      <p class="energy-settings-note">Energy balance and Live power flow share these settings. For a net house meter, use the house row and leave any generation already included in that meter unassigned.</p>
+      <p class="energy-settings-note">Energy balance, Live power flow, and Power states share these settings. For a net house meter, use the house row and leave any generation already included in that meter unassigned.</p>
       <label class="energy-settings-note">
         <input type="checkbox" id="energyUnknownSeries" />
         Include series with unknown units
