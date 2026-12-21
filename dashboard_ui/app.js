@@ -11,7 +11,7 @@
     float: true,
     draggable: {
       handle: '.panel-header',
-      cancel: 'input,textarea,button,select,option,pre,.console-view,.chart,.stat-wrap,.stat-table',
+      cancel: 'input,textarea,button,select,option,pre,.console-view,.chart,.heatmap,.stat-wrap,.stat-table',
     },
   }, document.getElementById('dashboard'));
 
@@ -4630,7 +4630,7 @@
       }],
       yAxis: [...yAxes, { gridIndex: 1, show: false }],
       dataZoom: [{
-        ...overviewSliderStyle, xAxisIndex: navigator.axisIndex, left, right, bottom, realtime: false,
+        ...overviewSliderStyle, xAxisIndex: navigator.axisIndex, left, right, bottom, realtime: true,
         startValue: Math.max(navigator.historyStart, navigator.selection.start), endValue: navigator.selection.end,
         maxValueSpan: navigator.maxSpan,
       }],
@@ -4638,17 +4638,41 @@
   }
 
   function bindChartNavigator(id, instance, refresh) {
+    let timer = null;
+    let active = false;
+    let pending = null;
+    // Keep at most one slider request in flight and fetch the newest range next.
+    const schedule = () => {
+      if (active || timer !== null || !pending) return;
+      timer = setTimeout(async () => {
+        timer = null;
+        const navigator = pending;
+        pending = null;
+        if (charts.get(id)?.chartNavigator !== navigator) return;
+        active = true;
+        try {
+          await refresh(id);
+        } catch (error) {
+          console.error(error);
+        } finally {
+          active = false;
+          schedule();
+        }
+      }, 120);
+    };
     instance.on('datazoom', () => {
       const navigator = charts.get(id)?.chartNavigator;
       if (!navigator) return;
-      const [zoom] = instance.getOption().dataZoom;
+      const zoom = instance.getModel()?.getComponent('dataZoom')?.option;
+      if (!zoom) return;
       const start = Math.round(Number(zoom.startValue));
       const end = Math.round(Number(zoom.endValue));
       if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return;
       if (start === navigator.selection.start && end === navigator.selection.end) return;
       navigator.selection = { start, end };
       navigator.userSelection = true;
-      refresh(id).catch(console.error);
+      pending = navigator;
+      schedule();
     });
   }
 
@@ -4934,7 +4958,8 @@
       },
       dataZoom: [{
         ...overviewSliderStyle, left: gridLeft, right: gridRight, bottom: sliderBottom,
-        startValue: Math.max(navigator.historyStart, start), endValue: end, realtime: false,
+        startValue: Math.max(navigator.historyStart, navigator.selection.start),
+        endValue: navigator.selection.end, realtime: true,
       }],
       xAxis: {
         type: 'time',
