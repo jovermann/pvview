@@ -177,19 +177,24 @@ const EnergyFlow = (() => {
     }
   }
 
-  function estimateBatteryFloors(chargePoints, gridPoints, chargeScale, gridFactor, intervalMs, settings) {
+  function estimateBatteryFloors(chargePoints, gridPoints, chargeScale, gridFactor, intervalMs, settings,
+    batteryPoints, batteryFactor) {
     const readings = (points, factor, preferMinimum = false) => (points ?? []).flatMap(({ timestamp, start, end, avg, value, min }) => {
       const sample = preferMinimum && Number.isFinite(min) ? min : avg ?? value;
       return Number.isFinite(timestamp) && Number.isFinite(sample) ? [{ time: timestamp, start, end, value: sample * factor }] : [];
     });
     const charge = readings(chargePoints, chargeScale, true).filter(({ value }) => value >= 0 && value <= 100);
     const grid = readings(gridPoints, gridFactor);
+    const battery = readings(batteryPoints, batteryFactor);
     const imports = new Array(charge.length).fill(null);
     const dailyMinimum = new Map();
     const troughs = new Map();
     const maxGap = intervalMs * 2;
     const importMinimum = settings.gridIdleW / 1000;
+    const dischargeLimitKw = 0.010;
+    const matchTolerance = 0.75 * intervalMs;
     let gridIndex = 0;
+    let batteryIndex = 0;
     for (let index = 0; index < charge.length; index += 1) {
       const { time, value } = charge[index];
       const day = dayIndex(time);
@@ -199,8 +204,21 @@ const EnergyFlow = (() => {
         gridIndex++;
       }
       const gridSample = grid[gridIndex];
-      if (Math.abs(gridSample.time - time) > 0.75 * intervalMs || gridSample.value <= 0 || gridSample.value < importMinimum) continue;
+      if (Math.abs(gridSample.time - time) > matchTolerance || gridSample.value <= 0 || gridSample.value < importMinimum) continue;
+      while (batteryIndex + 1 < battery.length &&
+          Math.abs(battery[batteryIndex + 1].time - time) <= Math.abs(battery[batteryIndex].time - time)) {
+        batteryIndex++;
+      }
+      const batterySample = battery[batteryIndex];
+      // Grid import can coincide with an EV charging while the battery is still discharging.
+      if (batterySample && Math.abs(batterySample.time - time) <= matchTolerance && batterySample.value > dischargeLimitKw) continue;
       imports[index] = gridSample;
+    }
+
+    for (let index = 0; index < charge.length; index += 1) {
+      if (!imports[index]) continue;
+      const { time, value } = charge[index];
+      const day = dayIndex(time);
 
       // Check for a meaningful discharge into the trough, using continuous observations.
       let priorHigh = value;
@@ -212,22 +230,27 @@ const EnergyFlow = (() => {
       if (priorHigh - value < 2) continue;
 
       let plateau = 0;
-      let bounced = false;
+      let importing = true;
       let fellFurther = false;
       for (let next = index + 1; next < charge.length && charge[next].time - time <= 3 * 3600000; next += 1) {
         if (charge[next].time - charge[next - 1].time > maxGap) break;
         const change = charge[next].value - value;
         if (change < -0.8) { fellFurther = true; break; }
-        if (change >= 1.25) { bounced = true; break; }
-        if (Math.abs(change) <= 0.8) plateau = charge[next].time - time;
+        if (change >= 1.25) break;
+        // A brief import as the battery switches from discharging to charging
+        // does not establish a reserve. Confirm it while SOC stays near the trough.
+        importing &&= Boolean(imports[next]) && Math.abs(change) <= 0.8 &&
+          charge[next].time - charge[next - 1].time <= 1.5 * intervalMs;
+        if (importing) plateau = charge[next].time - time;
       }
-      if (fellFurther || (!bounced && plateau < Math.max(intervalMs, 30 * 60000))) continue;
+      if (fellFurther || plateau < Math.max(intervalMs, 30 * 60000)) continue;
       if (Math.ceil(value / 5) * 5 >= settings.fullPct) continue;
       const current = troughs.get(day);
-      if (!current || value < current.value) troughs.set(day, { value, weight: plateau ? 1.4 : 1 });
+      if (current === undefined || value < current) troughs.set(day, value);
     }
 
     const floors = new Map();
+    const observedBounds = new Map();
     for (const day of dailyMinimum.keys()) {
       // Give one vote per day and discount older evidence. Later lower readings
       // rule out a previously supported, higher setting.
@@ -237,13 +260,13 @@ const EnergyFlow = (() => {
         const observedDay = day - age;
         lowestSince = Math.min(lowestSince, dailyMinimum.get(observedDay) ?? Infinity);
         const event = troughs.get(observedDay);
-        if (!event || event.value > lowestSince + 1) continue;
-        const vote = event.weight * 2 ** (-age / 5);
-        const bucket = Math.round(event.value);
+        if (event === undefined || event > lowestSince + 1) continue;
+        const vote = 2 ** (-age / 5);
+        const bucket = Math.round(event);
         const entry = histogram.get(bucket);
         histogram.set(bucket, {
           votes: (entry?.votes ?? 0) + vote,
-          value: Math.max(entry?.value ?? event.value, event.value),
+          value: Math.max(entry?.value ?? event, event),
         });
       }
       let best = null;
@@ -255,9 +278,18 @@ const EnergyFlow = (() => {
           bestScore = score;
         }
       }
-      if (best !== null) floors.set(day, Math.ceil(best / 5) * 5);
+      if (best !== null) {
+        floors.set(day, Math.ceil(best / 5) * 5);
+      } else {
+        // Even without a confirmed trough, recent SOC below the configured
+        // fallback is evidence that the fallback is too high.
+        const bound = Math.ceil(lowestSince / 5) * 5;
+        if (bound < settings.emptyPct) observedBounds.set(day, bound);
+      }
     }
-    return { daily: floors, raises: raisedBatteryFloors(charge, imports, intervalMs, settings, floors) };
+    const raises = raisedBatteryFloors(charge, imports, intervalMs, settings, floors);
+    for (const [day, bound] of observedBounds) floors.set(day, bound);
+    return { daily: floors, raises };
   }
 
   function stateTimelineData(edges, sources, pointsBySeries, chargeSeries, chargeScale, settings, mode = 'peak', integrals = new Map(), sampleMs = 1, floors = { daily: new Map(), raises: [] }) {

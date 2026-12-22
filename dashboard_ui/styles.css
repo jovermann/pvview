@@ -840,7 +840,7 @@ menu:has([data-window-transfer]) {
   flex: 1 0 auto;
   display: grid;
   grid-template-columns: 90px minmax(0, 1fr);
-  grid-template-rows: 1fr 22px auto;
+  grid-template-rows: 1fr 15px auto;
   min-width: 350px;
   column-gap: 10px;
 }
@@ -850,7 +850,8 @@ menu:has([data-window-transfer]) {
   flex-direction: column;
 }
 
-.energy-state-group {
+.energy-state-group,
+.energy-state-group-rows {
   display: contents;
 }
 
@@ -873,6 +874,72 @@ menu:has([data-window-transfer]) {
   color: #c3ceda;
   font-size: 11px;
   line-height: 17px;
+}
+
+.show-state-charts .energy-state-label {
+  flex-basis: 10px;
+  font-size: 10px;
+  line-height: 10px;
+}
+
+.energy-state-chart-label {
+  display: flex;
+  flex: 2 0 26px;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 1px 0 1px 8px;
+  color: #a4b4c6;
+  font-size: 9px;
+  line-height: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.energy-state-chart-label[hidden] {
+  display: none;
+}
+
+.compact-state-layout .energy-state-layout {
+  grid-template-columns: 124px minmax(0, 1fr);
+  column-gap: 6px;
+}
+
+.compact-state-layout .energy-state-group {
+  display: grid;
+  flex: 1 0 auto;
+  grid-template-columns: 64px minmax(0, 1fr);
+  grid-template-rows: auto minmax(min-content, 1fr);
+}
+
+.compact-state-layout .energy-state-group h3 {
+  grid-area: 1 / 1 / 3;
+  position: relative;
+  margin: 0;
+  padding: 1px 3px 0 7px;
+}
+
+.compact-state-layout .energy-state-group h3::before {
+  content: '';
+  position: absolute;
+  inset: 2px auto 2px 0;
+  width: 2px;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+.compact-state-layout .energy-state-chart-label {
+  grid-area: 1 / 2;
+  height: 22px;
+  padding-left: 0;
+}
+
+.compact-state-layout .energy-state-group-rows {
+  grid-area: 2 / 2;
+  display: flex;
+  flex-direction: column;
+}
+
+.compact-state-layout .energy-state-label {
+  padding-left: 0;
 }
 
 .energy-state-track {
@@ -913,7 +980,7 @@ menu:has([data-window-transfer]) {
 .energy-state-axis {
   grid-column: 2;
   position: relative;
-  height: 22px;
+  height: 15px;
   color: #adbac9;
   font-size: 10px;
   font-variant-numeric: tabular-nums;
@@ -921,7 +988,7 @@ menu:has([data-window-transfer]) {
 
 .energy-state-axis span {
   position: absolute;
-  top: 3px;
+  top: 1px;
   transform: translateX(-50%);
   white-space: nowrap;
 }
@@ -931,44 +998,12 @@ menu:has([data-window-transfer]) {
 
 .energy-state-slider {
   grid-column: 2;
-  height: 28px;
+  height: 22px;
   min-width: 0;
 }
 
 .energy-state-slider[hidden] {
   display: none;
-}
-
-.energy-state-footer {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  color: #adbac9;
-  font-size: 11px;
-}
-
-.energy-state-status-group {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-}
-
-.energy-state-bin-status {
-  white-space: nowrap;
-}
-
-.energy-state-key {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-inline-start: auto;
-}
-
-.energy-state-ramp {
-  width: 28px;
-  height: 5px;
-  border-radius: 2px;
-  background: linear-gradient(90deg, #414f5f, #73aaf2 50%, #fff);
 }
 
 .energy-bus-icon-picker {

@@ -515,6 +515,12 @@
         </fieldset>
       </div>
       <div id="energyStateSettingsFields" class="settings-grid" hidden>
+        <label for="stateLayout">Layout</label>
+        <div><select id="stateLayout">
+          <option value="auto">Auto</option>
+          <option value="standard">Standard</option>
+          <option value="compact">Compact</option>
+        </select></div>
         <label for="stateGridIdle">Grid idle below (W)</label>
         <div><input id="stateGridIdle" type="number" min="0" max="1000000" step="1" data-setting="gridIdleW"></div>
         <label for="stateProducing">PV / generator active from (W)</label>

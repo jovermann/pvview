@@ -326,16 +326,24 @@ mean power or charge selects one state per device. **Peak** and **Avg** shade
 the selected power state by the peak or average contribution in that
 direction. **Sum** uses the signed net average in kW. Battery shading uses mean
 charge in every mode.
-Long ranges use larger bins when needed. The status bar shows the bin size
+Long ranges use larger bins when needed. The title bar shows the bin size
 in use. The overview slider pans and zooms through available history. The
 finest bin depends on the visible span, with a limit of 10,000 bins.
 Battery strips always show state of charge. The timeline estimates
 the discharge floor from charge troughs and plateaus that coincide with grid
-import and rounds it up to a 5% step. When import lasts over an hour and
+import and rounds it up to a 5% step. A trough needs at least 30 minutes
+of import near the same charge level. The estimate excludes intervals
+where the battery is discharging at more than 10 W. When import lasts over an hour and
 charge settles at a higher level below full, the timeline can apply the raised
-floor back to the start of the import. Battery tooltips show the estimated
-threshold or the configured fallback. Window settings also let you use a
-fixed threshold.
+floor back to the start of the import. When there is no confirmed estimate,
+the lowest SOC observed in the last 35 days can lower the configured
+fallback, rounded up to a 5% step. Battery tooltips show the threshold in
+use. Window settings also let you use a fixed threshold.
+Use **Show charts** in the header to add mean power and battery charge charts
+above the state strips. **Show SOC Min** adds the effective discharge floor
+as a solid gray line in the Battery chart.
+In window settings, **Compact** places device names beside their state labels.
+**Auto** uses that layout in short windows. **Standard** keeps the headings above the strips.
 
 **Chart**, **Bar**, and **Heatmap** windows have an overview slider for local
 zooming and panning. It previews up to 20 times the initial visible span of
