@@ -741,74 +741,44 @@ impl Queries {
         if start < end {
             for day in self.storage.energy_days(start, end) {
                 let clip = start.max(day)..end.min(day + DAY);
-                let read_start = day.max(clip.start - MAX_HOLD_MS.max(width));
-                let read_end = (clip.end + (width / 2).max(500))
-                    .min(day + DAY - 1)
-                    .min(now);
+                // Include every slot of partial source buckets at either edge.
+                let read_start = day.max(clip.start - MAX_HOLD_MS).div_euclid(width) * width;
+                let read_end = ((clip.end - 1).div_euclid(width) * width + width - 1).min(now);
                 let window = DayWindow::new(day, read_start, read_end, today);
                 let files = self.storage.view();
-                let archived = [Family::Main, Family::Mqtt]
-                    .map(|family| (family, self.storage.compact(family, &window.date, 1000)));
+                // Prefer a finer archive over scanning a full stream when the
+                // requested level is absent. Live days still use averaged buckets.
+                let archive_width = |family| {
+                    LEVELS
+                        .iter()
+                        .rev()
+                        .map(|&(level, _)| level)
+                        .filter(|&level| level <= width)
+                        .find(|&level| self.storage.compact(family, &window.date, level).is_some())
+                        .unwrap_or(width)
+                };
+                let main_width = archive_width(Family::Main);
+                let mqtt_width = archive_width(Family::Mqtt);
                 let mut evaluator = Evaluator::new(
                     self,
                     &files,
                     &virtual_config,
                     day,
                     read_start..=read_end,
-                    width,
-                    today,
-                );
-                // Evaluate historical virtual operands from the archived one-second points.
-                // Re-reading and aligning the much larger raw streams on every request is costly.
-                let detailed_width = if archived[0].1.is_some() { 1000 } else { 0 };
-                let mut detailed = Evaluator::new(
-                    self,
-                    &files,
-                    &virtual_config,
-                    day,
-                    read_start..=read_end,
-                    detailed_width,
+                    main_width,
                     today,
                 );
                 for (name, bins) in series.iter().zip(&mut bins) {
-                    let coarse = if width > 0 {
-                        self.day_series(name, &files, &window, width, &mut evaluator)?
-                    } else {
-                        SeriesData::default()
+                    let (family, _) = Family::from_series(name);
+                    let input_width = match family {
+                        Family::Main => main_width,
+                        Family::Mqtt => mqtt_width,
                     };
-                    let data = if coarse.points.is_empty() {
-                        let (family, channel) = Family::from_series(name);
-                        let virtual_series = family == Family::Main
-                            && virtual_config
-                                .virtual_series
-                                .iter()
-                                .any(|item| item.name == channel);
-                        let archive = archived
-                            .iter()
-                            .find(|(kind, _)| *kind == family)
-                            .and_then(|(_, path)| path.as_ref());
-                        let stored = if let Some(path) =
-                            archive.filter(|_| !virtual_series && synthetic(name).is_none())
-                        {
-                            Self::stored_day(
-                                &files,
-                                path.clone(),
-                                channel,
-                                day,
-                                read_start,
-                                read_end,
-                            )?
-                        } else {
-                            SeriesData::default()
-                        };
-                        if stored.points.is_empty() {
-                            self.day_series(name, &files, &window, 0, &mut detailed)?
-                        } else {
-                            stored
-                        }
-                    } else {
-                        coarse
-                    };
+                    let mut data =
+                        self.day_series(name, &files, &window, input_width, &mut evaluator)?;
+                    if input_width < width {
+                        energy::average_archive(&mut data.points, width);
+                    }
                     let archived_seconds = !data.files.is_empty()
                         && data.files.iter().all(|file| file.ends_with(".1s.tsdb"));
                     energy::integrate(

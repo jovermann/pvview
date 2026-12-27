@@ -301,15 +301,21 @@ meters and gives each flow a distinct color. Open **Series** in either window to
 edit the meters, their signs, and colors. Both windows use the same mapping,
 saved with the dashboard. Energy balance shows kWh in one-minute, ten-minute,
 hourly, six-hour, daily, weekly, monthly, quarterly, and yearly intervals.
-Set the bar width and gap in the window
-settings. Bars default to 4 px. The slider previews the supply and use envelope
-and loads up to twenty screens of bars ending at the dashboard's selected end
-time. The left edge stops at the first bar with data. Totals are estimates from power samples,
-and the tooltip indicates partial coverage. Auto source resolution uses
-1-minute averages for ten-minute and hourly bars, 5-minute averages for
-six-hour and daily bars, and
-15-minute averages for longer bars. Select **Detailed** for one-second
-archives or raw inputs when short direction changes matter. The live
+The bin selector shows the automatic averaging interval, for example **Auto (5m)**.
+**Auto** uses 1-second averages for minute bars, 1-minute averages for
+ten-minute and hourly bars, 5-minute averages for six-hour and daily bars,
+and 15-minute averages for longer bars. Select a smaller bin to capture more
+changes in flow direction. Smaller bins take longer to load.
+
+**Auto kWh** scales the vertical axis to the visible bars. Choose a fixed
+range such as **±50 kWh** to keep the scale steady while scrolling. An up or
+down arrow marks a stack that exceeds the range. Hover over the bar for the
+full totals. The slider previews the supply and use envelope and loads up to
+twenty screens of bars ending at the dashboard's selected end time. The left
+edge stops at the first bar with data. Totals are estimates from power samples,
+and the tooltip indicates partial coverage.
+
+Set the bar width and gap in the window settings. Bars default to 4 px. The live
 window's settings also offer five icon sizes, a two-line or three-line layout,
 and a customizable bus name and icon. Use **Device placement** to set which
 side of the bus each device stays on. Arrows and pulses follow the measured

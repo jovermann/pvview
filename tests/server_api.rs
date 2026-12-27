@@ -425,6 +425,33 @@ fn energy_balance_preserves_both_directions_and_reports_gaps() {
     assert_eq!(response["series"][1]["bins"][0]["coveredMs"], 0);
 }
 
+/// Opposing readings inside the same second must be averaged before splitting directions.
+#[test]
+fn energy_balance_uses_at_least_one_second_averages() {
+    let server = Server::start();
+    let mut bytes = HEADER.to_vec();
+    bytes.extend([0xf5, 0, 1, 4]);
+    bytes.extend(b"grid");
+    raw_event(&mut bytes, FEB_20, 3600.0);
+    raw_event(&mut bytes, FEB_20 + 500, -3600.0);
+    fs::write(server.root.join("example_data/data_2026-02-20.tsdb"), bytes).unwrap();
+
+    let (status, response) = server.request(
+        "POST",
+        "/energy-balance",
+        Some(json!({
+            "series": ["grid"],
+            "boundaries": [FEB_20, FEB_20 + 1000]
+        })),
+    );
+    assert_eq!(status, 200, "{response}");
+    assert_eq!(response["sourceResolution"], "1s");
+    assert_eq!(
+        response["series"][0]["bins"][0],
+        json!({"positive": 0.0, "negative": 0.0, "coveredMs": 1000})
+    );
+}
+
 /// Archived samples have fixed slots and contribute only their overlap to each interval.
 #[test]
 fn energy_balance_splits_archived_slots_at_interval_edges() {
@@ -503,4 +530,33 @@ fn energy_balance_can_use_coarse_archive_inputs() {
             "positive": 450.0, "negative": 0.0, "coveredMs": 900_000
         })
     );
+}
+
+/// Recreate missing coarser bins from finer slots without reading individual events or filling gaps.
+#[test]
+fn energy_balance_averages_finer_archives_when_a_level_is_missing() {
+    let server = Server::start();
+    compact(
+        &server.root.join("archive/dsda_2026-02-20.1s.tsdb"),
+        1000,
+        1,
+        &[("grid", &[3600, -1800])],
+    );
+    for resolution in ["5s", "15s", "1m", "5m", "15m", "1h"] {
+        let (status, response) = server.request(
+            "POST",
+            "/energy-balance",
+            Some(json!({
+                "series": ["grid"],
+                "sourceResolution": resolution,
+                "boundaries": [FEB_20, FEB_20 + 5000]
+            })),
+        );
+        assert_eq!(status, 200, "{response}");
+        assert_eq!(response["sourceResolution"], resolution);
+        assert_eq!(
+            response["series"][0]["bins"][0],
+            json!({"positive": 0.5, "negative": 0.0, "coveredMs": 2000})
+        );
+    }
 }

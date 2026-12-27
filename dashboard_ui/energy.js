@@ -492,9 +492,11 @@ const EnergyFlow = (() => {
     return edges.reverse();
   }
 
+  const balanceBins = ['auto', '1s', '5s', '15s', '1m', '5m', '15m', '1h'];
+
   function sourceResolution(setting, interval) {
     if (setting !== 'auto') return setting;
-    if (interval === 'minute') return 'detailed';
+    if (interval === 'minute') return '1s';
     if (interval === '10m' || interval === 'hour') return '1m';
     if (interval === '6h' || interval === 'day') return '5m';
     return '15m';
@@ -506,5 +508,5 @@ const EnergyFlow = (() => {
 
   return { roles, intervals, powerUnits, stateBins, stateRows, stateTimelinePlan, stateTimelineData, batteryChargeSeries,
     batteryFloorLookback, estimateBatteryFloors,
-    normalizeProfile, inferUnit, suggestProfile, directional, latestPower, balanceBoundaries, balanceCapacity, sourceResolution };
+    normalizeProfile, inferUnit, suggestProfile, directional, latestPower, balanceBoundaries, balanceCapacity, balanceBins, sourceResolution };
 })();

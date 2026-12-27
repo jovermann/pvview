@@ -1,21 +1,27 @@
 //! Directional integration of sampled power for the energy balance.
 
-use crate::tsdb::Point;
+use crate::tsdb::{Point, Scalar};
 use crate::{ApiError, ApiResult};
 use chrono::{DateTime, Datelike};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Long gaps in raw readings remain uncovered.
+/// Limit the hold between sparse readings from the one-second live stream.
 pub const MAX_HOLD_MS: i64 = 60_000;
 
 /// Resolution of source data before measuring flow in each direction.
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 pub enum SourceResolution {
-    /// Use one-second archives or the raw stream.
+    /// One-second averages are the finest energy inputs.
     #[default]
-    #[serde(rename = "detailed")]
-    Detailed,
+    #[serde(rename = "1s")]
+    Second,
+    /// Five-second averages.
+    #[serde(rename = "5s")]
+    FiveSeconds,
+    /// Fifteen-second averages.
+    #[serde(rename = "15s")]
+    FifteenSeconds,
     /// Use one-minute averages when available.
     #[serde(rename = "1m")]
     Minute,
@@ -25,16 +31,22 @@ pub enum SourceResolution {
     /// Use fifteen-minute averages when available.
     #[serde(rename = "15m")]
     FifteenMinutes,
+    /// Hourly averages.
+    #[serde(rename = "1h")]
+    Hour,
 }
 
 impl SourceResolution {
-    /// Preferred source width in milliseconds. Zero selects detailed mode.
+    /// Source averaging interval in milliseconds.
     pub fn width(self) -> i64 {
         match self {
-            Self::Detailed => 0,
+            Self::Second => 1000,
+            Self::FiveSeconds => 5000,
+            Self::FifteenSeconds => 15000,
             Self::Minute => 60000,
             Self::FiveMinutes => 300000,
             Self::FifteenMinutes => 900000,
+            Self::Hour => 3600000,
         }
     }
 }
@@ -47,7 +59,7 @@ pub struct EnergyRequest {
     pub series: Vec<String>,
     /// Increasing UTC Unix millisecond boundaries specified by the dashboard.
     pub boundaries: Vec<i64>,
-    /// Whether to estimate directions from coarser, pre-aggregated power.
+    /// Source averaging interval, defaulting to one second.
     #[serde(default)]
     pub source_resolution: SourceResolution,
 }
@@ -93,9 +105,43 @@ pub struct EnergyBin {
     covered_ms: i64,
 }
 
+/// Averages finer, equal-duration archive slots into the requested power bins
+/// before separating directions. Keep slot positions so gaps remain uncovered.
+pub fn average_archive(points: &mut [Point], width: i64) {
+    for group in points
+        .chunk_by_mut(|a, b| a.timestamp().div_euclid(width) == b.timestamp().div_euclid(width))
+    {
+        let mut sum = 0.0;
+        let mut count = 0;
+        for point in group.iter() {
+            let value = match point {
+                Point::Scalar { value, .. } => value.number(),
+                Point::Bucket { values, .. } => Some(values.avg),
+            };
+            if let Some(value) = value.filter(|v| v.is_finite()) {
+                sum += value;
+                count += 1;
+            }
+        }
+        if count < 2 {
+            continue;
+        }
+        let mean = sum / f64::from(count);
+        for point in group {
+            match point {
+                Point::Scalar { value, .. } if value.number().is_some() => {
+                    *value = Scalar::Float(mean)
+                }
+                Point::Bucket { values, .. } => values.avg = mean,
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Integrates source points into `bins` after intersecting their spans with the
 /// supplied boundaries and clipping range. Archived scalar slots have fixed
-/// duration. Raw samples are held until the next sample, with a bounded hold.
+/// duration. One-second averages from sparse streams retain the bounded hold between readings.
 pub fn integrate(
     points: &[Point],
     archived_seconds: bool,
@@ -107,27 +153,34 @@ pub fn integrate(
         .partition_point(|&time| time <= clip.start)
         .saturating_sub(1);
     for (index, point) in points.iter().enumerate() {
-        let timestamp = point.timestamp();
         let (start, end, value) = match point {
-            Point::Scalar { value, .. } if archived_seconds => {
+            Point::Scalar { timestamp, value } if archived_seconds => {
                 (timestamp - 500, timestamp + 500, value.number())
             }
+            // Only a one-second archive can supply energy as scalar slots.
+            Point::Scalar { .. } => continue,
             Point::Bucket {
-                start, end, values, ..
-            } if end > start => (*start, end + 1, Some(values.avg)),
-            Point::Bucket { values, .. } if archived_seconds => {
-                (timestamp - 500, timestamp + 500, Some(values.avg))
-            }
-            _ => {
-                let limit = timestamp + MAX_HOLD_MS;
-                let end = points
-                    .get(index + 1)
-                    .map_or(limit, |next| next.timestamp().min(limit));
-                let value = match point {
-                    Point::Scalar { value, .. } => value.number(),
-                    Point::Bucket { values, .. } => Some(values.avg),
-                };
-                (timestamp, end, value)
+                timestamp,
+                start,
+                end,
+                values,
+                ..
+            } => {
+                let span = end - start + 1;
+                if archived_seconds && span == 1 {
+                    // A virtual series can wrap an archived scalar in a point bucket.
+                    (timestamp - 500, timestamp + 500, Some(values.avg))
+                } else if !archived_seconds && span == 1000 {
+                    // Hold a sparse live average until the next bucket or the timeout.
+                    let limit = start + MAX_HOLD_MS;
+                    let next = match points.get(index + 1) {
+                        Some(Point::Bucket { start, .. }) => *start,
+                        _ => limit,
+                    };
+                    (*start, next.min(limit), Some(values.avg))
+                } else {
+                    (*start, end + 1, Some(values.avg))
+                }
             }
         };
         let Some(value) = value.filter(|value| value.is_finite()) else {

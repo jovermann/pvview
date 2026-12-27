@@ -138,8 +138,8 @@ precision is three decimals.
 
 `POST /energy-balance` accepts a JSON object with `series` (1–16
 power-series names), `boundaries` (2–4001 strictly increasing Unix
-millisecond timestamps), and an optional `sourceResolution` (`detailed`,
-`1m`, `5m`, or `15m`). Consecutive boundaries define half-open intervals.
+millisecond timestamps), and an optional `sourceResolution` (`1s` by default,
+`5s`, `15s`, `1m`, `5m`, `15m`, or `1h`). Consecutive boundaries define half-open intervals.
 The dashboard supplies the boundaries in the browser's local calendar.
 
 The response echoes `sourceResolution` and returns
@@ -148,15 +148,15 @@ contains `positive`, `negative`, and `coveredMs`. The two directional
 integrals are nonnegative, in the source series' power unit × hours,
 so W inputs yield Wh. The dashboard applies the configured units and
 meter signs and converts to kWh or interval-average kW. Archived
-one-second slots have fixed duration. Raw values are held until the
-next sample, up to 60 seconds. Missing or future intervals contribute
-no covered time.
+one-second slots have fixed duration. For sparse live inputs, the server
+holds a one-second average until the next sample for up to 60 seconds.
+Missing or future intervals contribute no covered time.
 
-Detailed mode is the API default. Coarse mode uses available stored power
-averages and evaluates virtual series at the requested resolution. One
-coarse average can cancel flow in opposite directions within its bucket.
-For long ranges the dashboard selects coarse inputs automatically, and
-its window settings can select a different source resolution.
+The dashboard resolves Auto from the bar interval before sending the
+request. The server uses stored averages when available and computes
+averages for live readings. Older archives can supply one-second averages
+when the requested level is missing. Opposite flows within a source bin
+can cancel each other before directional totals are calculated.
 
 ### Stats
 
