@@ -28,7 +28,8 @@
   let activeEnergyWindowSettingsId = null;
   const energyBalanceMargins = { left: 54, right: 12 };
   const energyWindowTitles = {
-    'energy-balance': 'Energy balance', 'live-energy': 'Live power flow', 'energy-states': 'Power states',
+    'energy-balance': 'Energy balance', 'energy-numbers': 'Energy numbers',
+    'live-energy': 'Live power flow', 'energy-states': 'Power states',
   };
   let chartCounter = 0;
   let activeChartId = null;
@@ -1011,7 +1012,7 @@
     const solarNoonResults = await Promise.allSettled(solarNoonPanelIds.map((id) => refreshSolarNoon(id)));
     const statResults = await Promise.allSettled(statPanelIds.map((id) => refreshStat(id)));
     const mqttTableResults = await Promise.allSettled(mqttTablePanelIds.map((id) => refreshMqttExplorerTable(id)));
-    await refreshEnergyWindows();
+    await refreshEnergyWindows(reason === 'manual-refresh');
     await refreshCacheStats();
     const results = [...chartResults, ...durationResults, ...barResults, ...heatmapResults, ...solarNoonResults, ...statResults, ...mqttTableResults];
     const failed = results.filter((r) => r.status === 'rejected').length;
@@ -2328,6 +2329,8 @@
     const live = cfg.kind === 'live-energy';
     activeEnergyWindowSettingsId = id;
     document.getElementById('energyWindowSettingsTitle').textContent = `${energyWindowTitles[cfg.kind]} settings`;
+    document.getElementById('energyNumbersSettingsFields').hidden = cfg.kind !== 'energy-numbers';
+    document.getElementById('energyHideZeroCells').checked = cfg.hideZeroCells === true;
     document.getElementById('energyBarSettingsFields').hidden = !balance;
     document.getElementById('energyLiveSettingsFields').hidden = !live;
     const stateFields = document.getElementById('energyStateSettingsFields');
@@ -2369,14 +2372,16 @@
 
   function addEnergyWindow(kind, options = {}) {
     const live = kind === 'live-energy';
+    const numbers = kind === 'energy-numbers';
+    const balance = kind === 'energy-balance';
     const id = String(++chartCounter);
     const widget = document.createElement('div');
     widget.innerHTML = '<div class="grid-stack-item-content"></div>';
     const node = grid.addWidget(widget, {
       x: Number.isFinite(options.x) ? options.x : undefined,
       y: Number.isFinite(options.y) ? options.y : undefined,
-      w: options.w || (live ? 6 : 12),
-      h: options.h || 4,
+      w: options.w || (balance ? 12 : 6),
+      h: options.h || (numbers ? 3 : 4),
     });
     const panel = document.createElement('div');
     panel.className = 'panel';
@@ -2391,7 +2396,10 @@
         </div>
         <div class="panel-actions">
           <span class="panel-spinner" id="spinner-${id}" aria-hidden="true"></span>
-          ${live ? `
+          ${numbers ? `
+            <select class="heatmap-series-select" aria-label="Energy numbers year" title="Calendar year" data-action="energy-year" data-id="${id}">
+              <option value="all">All</option>
+            </select>` : live ? `
             <select class="heatmap-series-select" aria-label="Live power chart range" title="Meter chart range" data-action="live-chart-range" data-id="${id}">
               ${Object.entries(liveChartRanges).map(([key, [label]]) => `<option value="${key}">${label}</option>`).join('')}
             </select>` : `
@@ -2412,19 +2420,22 @@
       </div>
       <div class="energy-window-space">
         <div class="energy-window-message" role="status">Choose the shared power series.</div>
-        <div class="${live ? 'energy-live-view' : 'chart energy-balance-view'}"></div>
+        <div class="${numbers ? 'energy-numbers-view' : live ? 'energy-live-view' : 'chart energy-balance-view'}"></div>
       </div>`;
     node.querySelector('.grid-stack-item-content').appendChild(panel);
     const select = panel.querySelector('select');
-    select.value = live ? chartRange : interval;
+    const energyYear = Number.isInteger(options.energyYear) && options.energyYear >= new Date(0).getFullYear()
+      && options.energyYear <= new Date().getFullYear() ? options.energyYear : 'all';
+    if (numbers && energyYear !== 'all') select.add(new Option(String(energyYear), String(energyYear)));
+    select.value = numbers ? energyYear : live ? chartRange : interval;
     const sourceResolution = EnergyFlow.balanceBins.includes(options.sourceResolution) ? options.sourceResolution : 'auto';
     const kwhLimit = balanceLimits.includes(options.kwhLimit) ? options.kwhLimit : null;
-    if (!live) {
+    if (balance) {
       updateEnergyBinPicker(panel, interval, sourceResolution);
       panel.querySelector('[data-action="energy-limit"]').value = kwhLimit ?? 'auto';
     }
-    const hostEl = panel.querySelector(live ? '.energy-live-view' : '.energy-balance-view');
-    const instance = live ? null : echarts.init(hostEl, null, { renderer: 'canvas' });
+    const hostEl = panel.querySelector('.energy-window-space').lastElementChild;
+    const instance = balance ? echarts.init(hostEl, null, { renderer: 'canvas' }) : null;
     const busName = typeof options.busName === 'string' ? options.busName.trim().slice(0, 60) : '';
     const disabledFlows = new Set(Array.isArray(options.disabledFlows) ? options.disabledFlows : []);
     const deviceSides = Object.fromEntries(Object.entries(defaultEnergyDeviceSides).map(([role, fallback]) => {
@@ -2435,7 +2446,7 @@
       id, kind, node, panel, hostEl, instance, interval, chartRange, disabledFlows, deviceSides, revision: 0,
       barWidthPx: normalizeBarWidthPx(options.barWidthPx ?? 4),
       barGapPx: normalizeBarGapPx(options.barGapPx ?? 6),
-      sourceResolution, kwhLimit,
+      sourceResolution, kwhLimit, energyYear, hideZeroCells: options.hideZeroCells === true,
       iconSize: ['small', 'medium', 'large', 'extra-large', 'huge'].includes(options.iconSize) ? options.iconSize : 'medium',
       meterLayout: options.meterLayout === 'three' ? 'three' : 'two',
       busName: busName || defaultEnergyBusName,
@@ -2475,7 +2486,8 @@
         energyWindowMessage(charts.get(id), 'Finding power series…');
         if (energyDefaultsRequest?.profile !== energyProfile) refreshEnergyWindows().catch(console.error);
       } else {
-        (live ? refreshLiveEnergy() : refreshEnergyBalance(id)).catch(console.error);
+        const refresh = numbers ? refreshEnergyNumbers : live ? refreshLiveEnergy : refreshEnergyBalance;
+        refresh(id).catch(console.error);
       }
     }
     return id;
@@ -2765,6 +2777,124 @@
       for (const item of result.series) binsBySeries.get(item.series).push(...item.bins);
     }
     return { binsBySeries };
+  }
+
+  const energyNumberFormat = new Intl.NumberFormat(undefined, {
+    minimumFractionDigits: 2, maximumFractionDigits: 2,
+  });
+
+  function renderEnergyNumbers(cfg) {
+    const { sources, years, binsBySeries } = cfg.energyHistory;
+    const available = new Set();
+    for (const bins of binsBySeries.values()) {
+      bins.forEach((bin, index) => {
+        if (bin.coveredMs > 0) available.add(years[index]);
+      });
+    }
+    const picker = cfg.panel.querySelector('[data-action="energy-year"]');
+    if (cfg.energyYear !== 'all') available.add(cfg.energyYear);
+    const choices = [...available].sort((a, b) => b - a);
+    if (picker.options.length !== choices.length + 1 || choices.some((y, i) => picker.options[i + 1].value !== String(y))) {
+      picker.replaceChildren(new Option('All', 'all'), ...choices.map(y => new Option(String(y), String(y))));
+    }
+    picker.value = cfg.energyYear;
+
+    const zero = energyNumberFormat.format(0);
+    const format = value => {
+      const displayed = energyNumberFormat.format(value);
+      return cfg.hideZeroCells && displayed === zero ? '' : displayed;
+    };
+    let totalSupply = 0;
+    let totalUse = 0;
+    let hasData = false;
+    const rows = sources.map(({ role, mapping, factor }) => {
+      let positive = 0;
+      let negative = 0;
+      let covered = false;
+      binsBySeries.get(mapping.series).forEach((bin, i) => {
+        if (!bin.coveredMs || (cfg.energyYear !== 'all' && years[i] !== cfg.energyYear)) return;
+        covered = true;
+        positive += bin.positive;
+        negative += bin.negative;
+      });
+      const [supply, use] = EnergyFlow.directional(role, mapping, positive, negative);
+      hasData ||= covered;
+      totalSupply += supply * factor;
+      totalUse += use * factor;
+      return `<tr style="color:${mapping.color}">
+        <th scope="row">${htmlEscape(role.supply)}</th><td>${covered ? format(supply * factor) : '—'}</td>
+        <th scope="row">${htmlEscape(role.use)}</th><td>${covered ? format(use * factor) : '—'}</td>
+      </tr>`;
+    });
+    energyWindowMessage(cfg, hasData ? '' : 'No power samples for this period.');
+    cfg.hostEl.innerHTML = hasData ? `
+      <table class="energy-numbers-table" aria-label="Energy totals for ${cfg.energyYear}">
+        <thead><tr><th>Supply</th><th>kWh</th><th>Use</th><th>kWh</th></tr></thead>
+        <tbody>${rows.join('')}</tbody>
+        <tfoot><tr>
+          <th>Total supply</th><td>${format(totalSupply)}</td>
+          <th>Total use</th><td>${format(totalUse)}</td>
+        </tr></tfoot>
+      </table>` : '';
+  }
+
+  async function refreshEnergyNumbers(id, reloadHistory = false) {
+    const cfg = charts.get(id);
+    if (cfg?.kind !== 'energy-numbers') return;
+    const sources = energySourceMappings();
+    const series = [...new Set(sources.map(({ mapping }) => mapping.series))];
+    const now = nowMs();
+    const midnight = new Date(now).setHours(0, 0, 0, 0);
+    const key = JSON.stringify([midnight, series]);
+    if (cfg.numbersPending === key && !reloadHistory) return;
+    const revision = ++cfg.revision;
+    const isCurrent = () => charts.get(id) === cfg && cfg.revision === revision;
+    if (!series.length) {
+      cfg.numbersPending = null;
+      cfg.energyHistory = null;
+      cfg.hostEl.replaceChildren();
+      energyWindowMessage(cfg, 'Choose the shared power series.');
+      return;
+    }
+
+    // One request covers every local calendar year. Split off today so automatic
+    // refreshes only need to recalculate the current day's contribution.
+    const reuse = !reloadHistory && cfg.energyHistory?.key === key;
+    const starts = [];
+    if (!reuse) {
+      const currentYear = new Date(now).getFullYear();
+      starts.push(0);
+      for (let year = new Date(0).getFullYear() + 1; year <= currentYear; year++) {
+        const january = new Date(year, 0, 1).getTime();
+        if (january < midnight) starts.push(january);
+      }
+      cfg.energyHistory = null;
+      cfg.hostEl.replaceChildren();
+      energyWindowMessage(cfg, 'Loading energy totals…');
+    }
+    starts.push(midnight);
+    cfg.numbersPending = key;
+    setPanelBusy(id, true);
+    try {
+      const edges = [...starts, Math.max(midnight + 1, now)];
+      const result = await fetchEnergyBins(series, edges, EnergyFlow.sourceResolution('auto', 'year'), isCurrent);
+      if (!result) return;
+      if (reuse) {
+        for (const [name, bins] of cfg.energyHistory.binsBySeries) {
+          bins[bins.length - 1] = result.binsBySeries.get(name)[0];
+        }
+        cfg.energyHistory.sources = sources;
+      } else {
+        const years = starts.map(start => new Date(start).getFullYear());
+        cfg.energyHistory = { key, sources, years, binsBySeries: result.binsBySeries };
+      }
+      renderEnergyNumbers(cfg);
+    } catch (error) {
+      if (isCurrent()) energyWindowMessage(cfg, `Could not load energy totals. ${error.message}`);
+    } finally {
+      if (isCurrent()) cfg.numbersPending = null;
+      setPanelBusy(id, false);
+    }
   }
 
   async function refreshEnergyBalance(id) {
@@ -3124,11 +3254,12 @@
     return request.promise;
   }
 
-  async function refreshEnergyWindows() {
+  async function refreshEnergyWindows(reloadHistory = false) {
     const windows = Array.from(charts.values()).filter((panel) => Object.hasOwn(energyWindowTitles, panel.kind));
     if (!windows.length) return;
     await initializeEnergyProfile();
     await Promise.all([
+      ...windows.filter((panel) => panel.kind === 'energy-numbers').map((panel) => refreshEnergyNumbers(panel.id, reloadHistory)),
       ...windows.filter((panel) => panel.kind === 'energy-balance').map((panel) => refreshEnergyBalance(panel.id)),
       ...windows.filter((panel) => panel.kind === 'energy-states').map((panel) => refreshEnergyStates(panel.id)),
       refreshLiveEnergy(),
@@ -6721,9 +6852,10 @@
         addEnergyStateWindow({ ...ch, deferRefresh: true });
         continue;
       }
-      if (ch.type === 'energy-balance' || ch.type === 'live-energy') {
+      if (ch.type === 'energy-balance' || ch.type === 'live-energy' || ch.type === 'energy-numbers') {
         addEnergyWindow(ch.type, {
           x: Number(ch.x), y: Number(ch.y), w: Number(ch.w), h: Number(ch.h),
+          energyYear: ch.energyYear, hideZeroCells: ch.hideZeroCells,
           interval: ch.interval, barWidthPx: ch.barWidthPx ?? ch.minBarWidthPx, barGapPx: ch.barGapPx,
           sourceResolution: ch.sourceResolution, kwhLimit: ch.kwhLimit, iconSize: ch.iconSize, meterLayout: ch.meterLayout,
           busName: ch.busName, busIcon: ch.busIcon, disabledFlows: ch.disabledFlows,
@@ -7379,6 +7511,13 @@
         showStateCharts: c.showStateCharts, showSocMin: c.showSocMin, stateLayout: c.stateLayout, stateSettings: c.stateSettings,
       };
     }
+    if (c.kind === 'energy-numbers') {
+      return {
+        type: c.kind, x: Number(nodeInfo.x || 0), y: Number(nodeInfo.y || 0),
+        w: Number(nodeInfo.w || 6), h: Number(nodeInfo.h || 3),
+        energyYear: c.energyYear, hideZeroCells: c.hideZeroCells,
+      };
+    }
     if (c.kind === 'energy-balance' || c.kind === 'live-energy') {
       return {
         type: c.kind,
@@ -7828,7 +7967,10 @@
   document.getElementById('energyWindowSettingsForm').addEventListener('submit', (event) => {
     event.preventDefault();
     const cfg = charts.get(activeEnergyWindowSettingsId);
-    if (cfg?.kind === 'energy-balance') {
+    if (cfg?.kind === 'energy-numbers') {
+      cfg.hideZeroCells = document.getElementById('energyHideZeroCells').checked;
+      if (cfg.energyHistory) renderEnergyNumbers(cfg);
+    } else if (cfg?.kind === 'energy-balance') {
       cfg.barWidthPx = normalizeBarWidthPx(document.getElementById('energyBarWidth').value);
       cfg.barGapPx = normalizeBarGapPx(document.getElementById('energyBarGap').value);
       refreshEnergyBalance(cfg.id).catch(console.error);
@@ -7927,7 +8069,7 @@
       else if (kind === 'solarnoon') addSolarNoon();
       else if (kind === 'console') createConsolePanel();
       else if (kind === 'cache-stats') createCacheStatsPanel();
-      else if (kind === 'energy-balance' || kind === 'live-energy') addEnergyWindow(kind);
+      else if (kind === 'energy-balance' || kind === 'live-energy' || kind === 'energy-numbers') addEnergyWindow(kind);
       else if (kind === 'energy-states') addEnergyStateWindow();
       return;
     }
@@ -8173,6 +8315,14 @@
         }
         else cfg.stateMode = target.value;
         initializeAndRefreshEnergyStates(cfg.id).catch(console.error);
+      }
+      return;
+    }
+    if (target instanceof HTMLSelectElement && target.dataset.action === 'energy-year') {
+      const cfg = charts.get(target.dataset.id);
+      if (cfg?.kind === 'energy-numbers') {
+        cfg.energyYear = target.value === 'all' ? 'all' : Number(target.value);
+        if (cfg.energyHistory) renderEnergyNumbers(cfg);
       }
       return;
     }

@@ -815,11 +815,64 @@ menu:has([data-window-transfer]) {
   font-size: 13px;
 }
 
+.energy-numbers-view {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 8px;
+}
+
+.energy-numbers-table {
+  width: 100%;
+  border-spacing: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.energy-numbers-table th,
+.energy-numbers-table td {
+  padding: 6px 7px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  font-weight: 500;
+}
+
+.energy-numbers-table th:nth-child(even),
+.energy-numbers-table td {
+  text-align: right;
+}
+
+.energy-numbers-table th:nth-child(3) {
+  border-left: 1px solid var(--border);
+  padding-left: 12px;
+}
+
+.energy-numbers-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.energy-numbers-table td {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.energy-numbers-table tfoot th,
+.energy-numbers-table tfoot td {
+  font-weight: 700;
+  background: var(--panel-2);
+}
+
 .energy-balance-view {
   flex: 1;
   min-height: 0;
 }
 
+#energyNumbersSettingsFields[hidden],
 #energyBarSettingsFields[hidden],
 #energyLiveSettingsFields[hidden],
 #energyStateSettingsFields[hidden] {

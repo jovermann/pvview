@@ -29,6 +29,7 @@
           <button class="add-menu-item" data-action="add-window" data-kind="solarnoon">Solar Noon Shift</button>
           <button class="add-menu-item" data-action="add-window" data-kind="console">Console</button>
           <button class="add-menu-item" data-action="add-window" data-kind="energy-balance">Energy balance</button>
+          <button class="add-menu-item" data-action="add-window" data-kind="energy-numbers">Energy numbers</button>
           <button class="add-menu-item" data-action="add-window" data-kind="live-energy">Live power flow</button>
           <button class="add-menu-item" data-action="add-window" data-kind="energy-states">Power states</button>
           <button class="add-menu-item" data-action="add-window" data-kind="cache-stats">Cache stats</button>
@@ -466,6 +467,10 @@
   <dialog id="energyWindowSettingsDialog" class="modal">
     <form id="energyWindowSettingsForm" method="dialog" class="modal-content">
       <h2 id="energyWindowSettingsTitle">Energy balance settings</h2>
+      <div id="energyNumbersSettingsFields" class="settings-grid" hidden>
+        <label for="energyHideZeroCells">Hide zero cells</label>
+        <div><input id="energyHideZeroCells" type="checkbox" /></div>
+      </div>
       <div id="energyBarSettingsFields" class="settings-grid">
         <label for="energyBarWidth">Bar width (px)</label>
         <div><input id="energyBarWidth" type="number" min="1" max="40" step="1" required /></div>
@@ -541,7 +546,7 @@
   <dialog id="energySettingsDialog" class="modal">
     <form id="energySettingsForm" method="dialog" class="modal-content">
       <h2>Energy flow series</h2>
-      <p class="energy-settings-note">Energy balance, Live power flow, and Power states share these settings. For a net house meter, use the house row and leave any generation already included in that meter unassigned.</p>
+      <p class="energy-settings-note">Energy balance, Energy numbers, Live power flow, and Power states share these settings. For a net house meter, use the house row and leave any generation already included in that meter unassigned.</p>
       <label class="energy-settings-note">
         <input type="checkbox" id="energyUnknownSeries" />
         Include series with unknown units

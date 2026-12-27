@@ -295,6 +295,13 @@ Choose **Add window → Cache stats** to see cache usage, hit rates, sample
 ages, and the time since entries were filled at each resolution.
 **Clear cache** in the window title clears both server caches and refreshes the table.
 
+Add **Energy numbers** for a table of energy supplied and used in kWh. Select
+a local calendar year in the title bar or **All** for the entire recorded
+history, independent of the dashboard time range. The table uses the same
+series, signs, colors, and 15-minute averages as yearly Energy balance bars
+in Auto mode. Enable **Hide zero cells** in the window settings to leave
+values that round to 0.00 kWh blank. A dash indicates missing readings.
+
 Add **Energy balance** for signed supply and use history or **Live power flow**
 for current directions and kW. The dashboard preselects recognizable power
 meters and gives each flow a distinct color. Open **Series** in either window to

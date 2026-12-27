@@ -1,4 +1,4 @@
-/* Calendar bins and power-series conventions shared by both energy windows. */
+/* Calendar bins and power-series conventions shared by the energy windows. */
 const EnergyFlow = (() => {
   const fixedSteps = { minute: 60000, '10m': 600000, hour: 3600000 };
   const roles = [
