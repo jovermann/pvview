@@ -321,11 +321,13 @@ Add **Power states** to see separate strips for grid import, idle, and feed-in,
 battery charge states, and PV and generator production. It uses the shared
 energy series and colors. The title controls set the bin size and range, and
 the window settings control power thresholds, battery charge thresholds, and
-the power that gives full color. Stronger readings fade toward white. Each bin's
-mean power or charge selects one state per device. **Peak** and **Avg** shade
+the power that gives full color. Stronger readings fade toward white. Mean
+power or charge selects the state for most bins. **Peak** and **Avg** shade
 the selected power state by the peak or average contribution in that
 direction. **Sum** uses the signed net average in kW. Battery shading uses mean
-charge in every mode.
+charge by default. For daily, weekly, and monthly bins, peak charge
+determines and shades the Full state. Daily bins use minimum charge for Empty
+and can show both Empty and Full when both thresholds are reached.
 Long ranges use larger bins when needed. The title bar shows the bin size
 in use. The overview slider pans and zooms through available history. The
 finest bin depends on the visible span, with a limit of 10,000 bins.

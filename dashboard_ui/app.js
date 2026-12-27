@@ -3315,7 +3315,7 @@
         ...plan, key, profile, settings, mode,
         ...EnergyFlow.stateTimelineData(
           plan.edges, sources, points, chargeSeries, chargeScale, settings, mode,
-          aggregates?.binsBySeries, granularityMsFromMode(plan.granularity), floors,
+          aggregates?.binsBySeries, granularityMsFromMode(plan.granularity), floors, plan.bin,
         ),
       };
       drawEnergyStates(cfg);
@@ -3496,14 +3496,15 @@
         previous = level;
       }
     }
-    const labelFormat = new Intl.DateTimeFormat(undefined, end - start <= 2 * 86400000
-      ? { hour: '2-digit', minute: '2-digit' }
-      : end - start < 370 * 86400000 ? { month: 'short', day: 'numeric' } : { month: 'short', year: 'numeric' });
+    const dateOptions = { month: 'short', day: 'numeric' };
+    const timeOptions = end - start <= 2 * 86400000 ? { hour: '2-digit', minute: '2-digit' } : {};
+    const labelFormat = new Intl.DateTimeFormat(undefined, timeOptions.hour ? timeOptions : dateOptions);
+    const firstLabelFormat = new Intl.DateTimeFormat(undefined, { ...dateOptions, year: '2-digit' });
     const divisions = Math.min(edges.length - 1, 7, Math.max(2, Math.floor(width / 105)));
     for (let index = 0; index <= divisions; index += 1) {
       const time = edges[Math.round(index * (edges.length - 1) / divisions)];
       const label = document.createElement('span');
-      label.textContent = labelFormat.format(time);
+      label.textContent = (index === 0 ? firstLabelFormat : labelFormat).format(time);
       label.style.left = `${100 * x(time) / width}%`;
       axis.appendChild(label);
       context.fillStyle = '#b7ccdf33';
@@ -3538,7 +3539,7 @@
         details.push('No samples');
       } else if (power < 0) {
         details.push([...roleValues.values()].some(state => state[bin] >= 0)
-          ? 'Bin mean selects another state' : row.role === 'battery' ? 'No charge samples' : 'No samples');
+          ? 'Another state applies to this bin' : row.role === 'battery' ? 'No charge samples' : 'No samples');
       } else if (row.role !== 'battery') {
         if (mode !== 'sum' && power > 0) {
           details.push(`${mode === 'avg' ? 'Average' : 'Peak'} power: ${liveTooltipNumberFormat.format(power)} kW`);
@@ -3548,6 +3549,12 @@
         details.push(`${mode === 'sum' ? 'Net average' : 'Bin mean'}: ${mean > 0 ? '+' : ''}${liveTooltipNumberFormat.format(mean)} kW`);
       }
       if (row.role === 'battery') {
+        if (row.state === 'full' && power >= 0 && EnergyFlow.stateBins[stateData.bin][1] >= 86400000) {
+          details.push(`Peak charge: ${liveTooltipNumberFormat.format(power)}%`);
+        }
+        if (row.state === 'empty' && power >= 0 && stateData.bin === 'day') {
+          details.push(`Minimum charge: ${liveTooltipNumberFormat.format(power)}%`);
+        }
         if (Number.isFinite(meanCharge[bin])) {
           details.push(`Mean charge: ${liveTooltipNumberFormat.format(meanCharge[bin])}%`);
         }
@@ -7860,8 +7867,12 @@
       const cfg = charts.get(target.dataset.id);
       if (cfg?.kind === 'energy-balance') {
         cfg.disabledFlows.clear();
-        cfg.instance.dispatchAction({ type: 'legendAllSelect' });
-        if (cfg.balanceOverview) cfg.instance.setOption({ graphic: energyBalanceOverview(cfg) });
+        if (cfg.balanceOverview) {
+          // Both legend rows track selection, so enable each flow by name in both.
+          const batch = cfg.balanceOverview.stacks.map(({ name }) => ({ name }));
+          cfg.instance.dispatchAction({ type: 'legendSelect', batch });
+          cfg.instance.setOption({ graphic: energyBalanceOverview(cfg) });
+        }
       }
       return;
     }

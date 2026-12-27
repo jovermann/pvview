@@ -61,6 +61,7 @@ const EnergyFlow = (() => {
     const durations = new Float64Array(count);
     const positivePeak = options.peaks ? new Float64Array(count) : null;
     const negativePeak = options.peaks ? new Float64Array(count) : null;
+    const lowest = options.minimum ? new Float64Array(count).fill(Infinity) : null;
     const floorSamples = options.floors ? Array(count).fill(null) : null;
     const estimatedDuration = options.floors ? new Float64Array(count) : null;
     const raisingDuration = options.floors ? new Float64Array(count) : null;
@@ -84,6 +85,7 @@ const EnergyFlow = (() => {
           positivePeak[index] = Math.max(positivePeak[index], minimum, maximum);
           negativePeak[index] = Math.max(negativePeak[index], -minimum, -maximum);
         }
+        if (lowest) lowest[index] = Math.min(lowest[index], minimum, maximum);
         if (floorSamples) {
           const threshold = observedFloor?.threshold ?? options.fallback;
           const weights = floorSamples[index] ??= new Map();
@@ -95,7 +97,7 @@ const EnergyFlow = (() => {
     }
     return {
       mean: mean.map((value, index) => durations[index] ? value / durations[index] : NaN),
-      durations, positivePeak, negativePeak, floorSamples, estimatedDuration, raisingDuration,
+      durations, positivePeak, negativePeak, lowest, floorSamples, estimatedDuration, raisingDuration,
     };
   }
 
@@ -292,7 +294,8 @@ const EnergyFlow = (() => {
     return { daily: floors, raises };
   }
 
-  function stateTimelineData(edges, sources, pointsBySeries, chargeSeries, chargeScale, settings, mode = 'peak', integrals = new Map(), sampleMs = 1, floors = { daily: new Map(), raises: [] }) {
+  function stateTimelineData(edges, sources, pointsBySeries, chargeSeries, chargeScale, settings, mode = 'peak',
+    integrals = new Map(), sampleMs = 1, floors = { daily: new Map(), raises: [] }, bin) {
     const values = new Map(stateRows.map(({ role, states }) =>
       [role, new Map(states.map(([state]) => [state, new Float64Array(edges.length - 1).fill(-1)]))]));
     const count = edges.length - 1;
@@ -334,7 +337,11 @@ const EnergyFlow = (() => {
       const charge = (point.avg ?? point.value) * chargeScale;
       return Number.isFinite(charge) && charge >= 0 && charge <= 100;
     });
-    const battery = stateBinStats(edges, chargePoints, chargeScale, sampleMs, { floors, fallback: settings.emptyPct });
+    const fullByPeak = stateBins[bin]?.[1] >= dayMs;
+    const emptyByMinimum = bin === 'day';
+    const battery = stateBinStats(edges, chargePoints, chargeScale, sampleMs,
+      { floors, fallback: settings.emptyPct, peaks: fullByPeak, minimum: emptyByMinimum });
+    const batteryLanes = values.get('battery');
     for (let index = 0; index < count; index += 1) {
       const charge = battery.mean[index];
       const duration = battery.durations[index];
@@ -343,8 +350,13 @@ const EnergyFlow = (() => {
         const estimated = battery.estimatedDuration[index] > 0;
         const raising = battery.raisingDuration[index] >= duration / 2;
         floorByBin[index] = { threshold, estimated, fallback: battery.estimatedDuration[index] < duration, raising };
-        const state = raising || charge <= threshold ? 'empty' : charge >= settings.fullPct ? 'full' : 'inUse';
-        values.get('battery').get(state)[index] = charge;
+        const fullCharge = fullByPeak ? Math.min(100, battery.positivePeak[index]) : charge;
+        const emptyCharge = emptyByMinimum ? Math.max(0, battery.lowest[index]) : charge;
+        const empty = raising || emptyCharge <= threshold;
+        const full = fullCharge >= settings.fullPct && (fullByPeak || !empty);
+        if (full) batteryLanes.get('full')[index] = fullCharge;
+        if (empty && (!full || emptyByMinimum)) batteryLanes.get('empty')[index] = emptyCharge;
+        if (!empty && !full) batteryLanes.get('inUse')[index] = charge;
       } else {
         const estimate = batteryFloorAt(floors, (edges[index] + edges[index + 1]) / 2);
         if (estimate) floorByBin[index] = { ...estimate, estimated: true, fallback: false };
