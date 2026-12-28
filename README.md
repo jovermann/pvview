@@ -291,6 +291,19 @@ IPv4 interfaces with `--host 0.0.0.0`.
 
 From another device, open `http://<server-lan-ip>:8080`.
 
+Choose **Add window → Circular chart** and click **Series** to plot readings
+clockwise. **Last 24h** puts local midnight at the top and defaults to one-minute
+averages. Choose a resolution from one second to one hour. **Last 365 days**
+puts January 1 at the top and plots one average per 24 hours using hourly inputs.
+The white line marks the latest refresh time. Both views use a rolling period
+independent of the dashboard time range.
+
+Select **Prev. 1 year** through **Prev. 5 years** to overlay thinner traces
+for the same period ending on the same local date in earlier years. Hover
+to compare dates and values. Missing intervals leave gaps. All traces share
+the radial scale. Set **Y Min** and **Y Max** in the window settings to keep
+that scale fixed across updates.
+
 Choose **Add window → Cache stats** to see cache usage, hit rates, sample
 ages, and the time since entries were filled at each resolution.
 **Clear cache** in the window title clears both server caches and refreshes the table.

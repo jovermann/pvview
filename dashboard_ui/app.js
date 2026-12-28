@@ -286,7 +286,7 @@
   }
 
   function chartMinPointsForPanel(id) {
-    const chartEl = document.getElementById(`chart-${id}`) || document.getElementById(`duration-${id}`);
+    const chartEl = document.getElementById(`chart-${id}`);
     const width = chartEl instanceof HTMLElement ? chartEl.getBoundingClientRect().width : 0;
     return normalizeMinPoints(Math.floor(width / 2), 10);
   }
@@ -793,10 +793,10 @@
     return ids;
   }
 
-  function durationIds() {
+  function seriesPlotIds() {
     const ids = [];
     for (const [id, cfg] of charts.entries()) {
-      if (cfg && cfg.kind === 'duration') {
+      if (cfg && (cfg.kind === 'duration' || cfg.kind === 'circular')) {
         ids.push(id);
       }
     }
@@ -996,7 +996,7 @@
 
   async function refreshAllCharts(reason = 'manual') {
     const ids = chartIds();
-    const durationPanelIds = durationIds();
+    const seriesPlotPanelIds = seriesPlotIds();
     const barPanelIds = barIds();
     const heatmapPanelIds = heatmapIds();
     const solarNoonPanelIds = solarNoonIds();
@@ -1004,9 +1004,9 @@
     const mqttTablePanelIds = mqttTableIds();
     const t0 = performance.now();
     refreshGetCallCount = 0;
-    appendConsoleLine(`refresh start reason=${reason} charts=${ids.length} durations=${durationPanelIds.length} bars=${barPanelIds.length} heatmaps=${heatmapPanelIds.length} solarnoon=${solarNoonPanelIds.length} stats=${statPanelIds.length} mqtttables=${mqttTablePanelIds.length}`);
+    appendConsoleLine(`refresh start reason=${reason} charts=${ids.length} seriesPlots=${seriesPlotPanelIds.length} bars=${barPanelIds.length} heatmaps=${heatmapPanelIds.length} solarnoon=${solarNoonPanelIds.length} stats=${statPanelIds.length} mqtttables=${mqttTablePanelIds.length}`);
     const chartResults = await Promise.allSettled(ids.map((id) => refreshChart(id)));
-    const durationResults = await Promise.allSettled(durationPanelIds.map((id) => refreshDuration(id)));
+    const seriesPlotResults = await Promise.allSettled(seriesPlotPanelIds.map((id) => refreshSeriesPlot(id, reason === 'manual-refresh')));
     const barResults = await Promise.allSettled(barPanelIds.map((id) => refreshBar(id)));
     const heatmapResults = await Promise.allSettled(heatmapPanelIds.map((id) => refreshHeatmap(id)));
     const solarNoonResults = await Promise.allSettled(solarNoonPanelIds.map((id) => refreshSolarNoon(id)));
@@ -1014,16 +1014,16 @@
     const mqttTableResults = await Promise.allSettled(mqttTablePanelIds.map((id) => refreshMqttExplorerTable(id)));
     await refreshEnergyWindows(reason === 'manual-refresh');
     await refreshCacheStats();
-    const results = [...chartResults, ...durationResults, ...barResults, ...heatmapResults, ...solarNoonResults, ...statResults, ...mqttTableResults];
+    const results = [...chartResults, ...seriesPlotResults, ...barResults, ...heatmapResults, ...solarNoonResults, ...statResults, ...mqttTableResults];
     const failed = results.filter((r) => r.status === 'rejected').length;
-    const allIds = [...ids, ...durationPanelIds, ...barPanelIds, ...heatmapPanelIds, ...solarNoonPanelIds, ...statPanelIds, ...mqttTablePanelIds];
+    const allIds = [...ids, ...seriesPlotPanelIds, ...barPanelIds, ...heatmapPanelIds, ...solarNoonPanelIds, ...statPanelIds, ...mqttTablePanelIds];
     results.forEach((r, i) => {
       if (r.status === 'rejected') {
         appendConsoleLine(`panel ${allIds[i]} refresh error ${r.reason}`);
       }
     });
     const elapsed = Math.round(performance.now() - t0);
-    appendConsoleLine(`refresh done reason=${reason} charts=${ids.length} durations=${durationPanelIds.length} bars=${barPanelIds.length} heatmaps=${heatmapPanelIds.length} solarnoon=${solarNoonPanelIds.length} stats=${statPanelIds.length} mqtttables=${mqttTablePanelIds.length} failed=${failed} get=${refreshGetCallCount} elapsed=${elapsed}ms`);
+    appendConsoleLine(`refresh done reason=${reason} charts=${ids.length} seriesPlots=${seriesPlotPanelIds.length} bars=${barPanelIds.length} heatmaps=${heatmapPanelIds.length} solarnoon=${solarNoonPanelIds.length} stats=${statPanelIds.length} mqtttables=${mqttTablePanelIds.length} failed=${failed} get=${refreshGetCallCount} elapsed=${elapsed}ms`);
   }
 
   function currentSettingsPayload() {
@@ -1888,26 +1888,6 @@
         </div>
       </div>
       <div class="chart" id="chart-${id}"></div>
-    `;
-    return wrapper;
-  }
-
-  function createDurationPanel(id) {
-    const wrapper = document.createElement('div');
-    wrapper.className = 'panel';
-    wrapper.innerHTML = `
-      <div class="panel-header">
-        <div class="panel-title-wrap">
-          <div class="panel-title" id="title-${id}">Duration ${id}</div>
-          <div class="panel-title-meta" id="titlemeta-${id}"></div>
-        </div>
-        <div class="panel-actions">
-          <span class="panel-spinner" id="spinner-${id}" aria-hidden="true"></span>
-          <button class="icon-btn" data-action="series" data-id="${id}">Series</button>
-          <button class="settings-gadget" data-action="settings" data-id="${id}" title="Settings">⚙️</button>
-        </div>
-      </div>
-      <div class="chart" id="duration-${id}"></div>
     `;
     return wrapper;
   }
@@ -4106,8 +4086,8 @@
       if (metaEl) metaEl.textContent = c.titleMeta || '';
       return;
     }
-    if (c.kind === 'duration') {
-      titleEl.textContent = c.label || `Duration ${id}`;
+    if (c.kind === 'duration' || c.kind === 'circular') {
+      titleEl.textContent = c.label || `${c.kind === 'circular' ? 'Circular chart' : 'Duration'} ${id}`;
       if (metaEl) metaEl.textContent = c.titleMeta || '';
       return;
     }
@@ -5081,48 +5061,245 @@
     }
   }
 
-  async function refreshDuration(id) {
+  const circularBins = chartGranularityOptions.filter(bin => granularityMsFromMode(bin) > 0);
+
+  function updateCircularBin(panel, cycle, bin) {
+    const picker = panel.querySelector('[data-action="circular-bin"]');
+    picker.disabled = cycle === 'year';
+    picker.querySelector('[value="day"]').hidden = !picker.disabled;
+    picker.value = picker.disabled ? 'day' : bin;
+  }
+
+  // Polar angle units are two hours or one calendar month. Fractional
+  // months keep January 1 and every month boundary aligned across leap years.
+  function circularPosition(time, annual) {
+    const date = new Date(time);
+    const elapsed = (date.getHours() * 3600 + date.getMinutes() * 60 + date.getSeconds()) * 1000 + date.getMilliseconds();
+    if (!annual) return elapsed / 7200000;
+    const month = date.getMonth();
+    const days = new Date(date.getFullYear(), month + 1, 0).getDate();
+    return month + (date.getDate() - 1 + elapsed / 86400000) / days;
+  }
+
+  // Each turn ends at the update time. Comparisons end at the same local
+  // date and time in earlier years, clamping February 29 to February 28.
+  function circularPlan(cfg, end) {
+    const annual = cfg.cycle === 'year';
+    const day = 86400000;
+    const span = annual ? 365 * day : day;
+    const step = annual ? day : granularityMsFromMode(cfg.cycleBin);
+    const current = new Date(end);
+    const hand = circularPosition(end, annual);
+    const ranges = Array.from({ length: cfg.previousYears + 1 }, (_, offset) => {
+      if (!offset) return { start: end - span, end };
+      const cutoff = new Date(end);
+      cutoff.setFullYear(current.getFullYear() - offset, current.getMonth(), 1);
+      const lastDay = new Date(cutoff.getFullYear(), cutoff.getMonth() + 1, 0).getDate();
+      cutoff.setDate(Math.min(current.getDate(), lastDay));
+      return { start: +cutoff - span, end: +cutoff };
+    });
+    const count = span / step;
+    const angles = Array.from({ length: count }, (_, i) => {
+      const midpoint = ranges[0].start + (i + 0.5) * step;
+      return annual ? circularPosition(midpoint, true) : (hand + 12 * (i + 0.5) / count) % 12;
+    });
+    return { annual, ranges, hand, step, angles, granularity: annual ? '1h' : cfg.cycleBin };
+  }
+
+  // Reduce hourly archive averages to one mean per rolling 24-hour slot
+  // for the annual trace. Explicit nulls preserve gaps in every trace.
+  function circularSamples(plan, range, points, rule) {
+    const { angles, step } = plan;
+    const count = angles.length;
+    const sums = new Float64Array(count);
+    const weights = new Float64Array(count);
+    for (const point of points ?? []) {
+      const value = applyDisplayScale(point.avg ?? point.value, rule);
+      const index = Math.floor((point.timestamp - range.start) / step);
+      if (!Number.isFinite(value) || !Number.isInteger(index) || index < 0 || index >= count) continue;
+      const weight = point.count > 0 ? point.count : 1;
+      sums[index] += value * weight;
+      weights[index] += weight;
+    }
+    return Array.from(sums, (sum, i) => [
+      weights[i] ? sum / weights[i] : null,
+      angles[i],
+      range.start + i * step,
+    ]);
+  }
+
+  function seriesPlotColor(cfg, name, i) {
+    const overrideColor = (cfg.seriesColorByName && typeof cfg.seriesColorByName[name] === 'string')
+      ? String(cfg.seriesColorByName[name]).trim()
+      : '';
+    return overrideColor === AUTO_DARK_COLOR
+      ? seriesPaletteDark[i % seriesPaletteDark.length]
+      : (overrideColor || seriesPalette[i % seriesPalette.length]);
+  }
+
+  function drawCircularChart(cfg, plan, responses, selected) {
+    const dots = dotVisual(cfg.dotStyle);
+    const month = new Intl.DateTimeFormat(undefined, { month: 'short' });
+    const dateTime = new Intl.DateTimeFormat(undefined, plan.annual
+      ? { dateStyle: 'medium' } : { dateStyle: 'medium', timeStyle: plan.step < 60000 ? 'medium' : 'short' });
+    const series = [];
+    let hasData = false;
+    for (const [index, response] of responses.entries()) {
+      const { name, displayName, points } = response;
+      const color = seriesPlotColor(cfg, name, index);
+      // Draw the oldest comparisons first, so today's values stay on top.
+      for (let age = points.length - 1; age >= 0; age--) {
+        const data = points[age];
+        if (!data.some(([value]) => value !== null)) continue;
+        hasData = true;
+        series.push({
+          name: displayName, type: 'line', coordinateSystem: 'polar', data,
+          encode: { radius: 0, angle: 1 }, connectNulls: false,
+          showSymbol: age === 0 && dots.showSymbol, symbol: dots.symbol, symbolSize: dots.symbolSize,
+          z: age ? 2 : 4, itemStyle: { color },
+          lineStyle: { color, width: age ? 1 : 2, opacity: age ? 0.8 - age * 0.1 : 1 },
+          areaStyle: !age && cfg.areaOpacity ? { color, opacity: cfg.areaOpacity } : undefined,
+          emphasis: { focus: 'series' },
+          tooltip: { valueFormatter: value => formatValueWithUnit(value, response.displayRule.unit, response.displayRule.decimals) },
+        });
+      }
+    }
+
+    // Draw the sweep at the request cutoff, independently of missing or late readings.
+    const radians = plan.hand * Math.PI / 6;
+    series.push({
+      type: 'custom', coordinateSystem: 'polar', silent: true, z: 8,
+      tooltip: { show: false }, encode: { radius: -1, angle: -1 }, data: [0],
+      renderItem({ coordSys: { cx, cy, r } }) {
+        const x = cx + r * Math.sin(radians);
+        const y = cy - r * Math.cos(radians);
+        return { type: 'group', children: [
+          { type: 'line', shape: { x1: cx, y1: cy, x2: x, y2: y },
+            style: { stroke: '#fff', lineWidth: 1.5, shadowBlur: 4, shadowColor: '#ffffff88' } },
+          { type: 'circle', shape: { cx: x, cy: y, r: 3 }, style: { fill: '#fff' } },
+        ] };
+      },
+    });
+    const units = [...new Set(responses.map(s => s.displayRule.unit).filter(Boolean))];
+    setPanelTitleMeta(cfg.id, units.join(' / '));
+    cfg.instance.setOption({
+      backgroundColor: 'transparent', animation: false,
+      title: hasData ? undefined : {
+        text: 'No samples in this period', left: 'center', top: 'middle',
+        textStyle: { color: '#b8c5d5', backgroundColor: '#171b23', padding: 5, fontSize: 12 },
+      },
+      polar: { center: ['50%', '54%'], radius: '72%' },
+      legend: {
+        type: 'scroll', top: 0, left: 6, right: 6, selected,
+        data: [...cfg.displayNameToSeries.keys()], textStyle: { color: '#c6d2e0', fontSize: 11 },
+        itemWidth: 15, itemHeight: 8, pageTextStyle: { color: '#c6d2e0' },
+      },
+      angleAxis: {
+        type: 'value', min: 0, max: 12, interval: 1, startAngle: 90, clockwise: true,
+        axisLine: { lineStyle: { color: '#56677e' } },
+        axisTick: { show: false },
+        splitLine: { show: true, lineStyle: { color: '#334053' } },
+        axisLabel: {
+          color: '#b7c8db', fontSize: 11, margin: 6,
+          formatter: tick => tick === 12 ? '' : plan.annual
+            ? month.format(new Date(2001, tick, 1)) : String(tick * 2).padStart(2, '0'),
+        },
+      },
+      radiusAxis: {
+        type: 'value', min: cfg.yMin, max: cfg.yMax, splitNumber: 4, scale: true,
+        axisLine: { show: false }, axisTick: { show: false },
+        axisLabel: { color: '#90a5ba', fontSize: 10, hideOverlap: true, showMaxLabel: false },
+        splitLine: { lineStyle: { color: '#39495b' } },
+      },
+      tooltip: {
+        trigger: 'axis', confine: true,
+        axisPointer: { axis: 'angle', snap: true, lineStyle: { color: '#92a7bc', type: 'dashed' } },
+        formatter: items => {
+          const lines = [];
+          for (const { marker, seriesName, value, seriesIndex } of items) {
+            if (!Number.isFinite(value?.[0])) continue;
+            const [mean, , start] = value;
+            const rule = series[seriesIndex].tooltip.valueFormatter;
+            lines.push(`${marker} ${htmlEscape(seriesName)} · ${htmlEscape(dateTime.format(start))} · <b>${htmlEscape(rule(mean))}</b>`);
+          }
+          return lines.reverse().join('<br>');
+        },
+      },
+      series,
+    }, true);
+  }
+
+  function durationSamples(points, displayRule) {
+    const values = [];
+    for (const p of (points || [])) {
+      let rawValue;
+      if (Object.prototype.hasOwnProperty.call(p, 'value')) rawValue = p.value;
+      else if (Object.prototype.hasOwnProperty.call(p, 'avg')) rawValue = p.avg;
+      else continue;
+      const scaled = roundNumeric(applyDisplayScale(rawValue, displayRule));
+      if (typeof scaled === 'number' && Number.isFinite(scaled)) values.push(scaled);
+    }
+    values.sort((a, b) => a - b);
+    const n = values.length;
+    return values.map((v, idx) => [n <= 1 ? 0 : (idx * 100) / (n - 1), v]);
+  }
+
+  async function refreshSeriesPlot(id, reloadHistory = false) {
     const cfg = charts.get(id);
-    if (!cfg || cfg.kind !== 'duration' || !cfg.instance) return;
+    if (!cfg?.instance || !['duration', 'circular'].includes(cfg.kind)) return;
+    const circular = cfg.kind === 'circular';
+    const revision = ++cfg.revision;
+    const isCurrent = () => charts.get(id) === cfg && cfg.revision === revision;
     setPanelBusy(id, true);
     try {
-      const panelName = cfg.label || `Duration ${id}`;
+      const panelName = cfg.label || `${circular ? 'Circular chart' : 'Duration'} ${id}`;
       const refreshT0 = performance.now();
-      appendConsoleLine(`duration ${id} refresh start name="${panelName}" series=${cfg.series.length}`);
-      const { start, end } = getRange();
+      appendConsoleLine(`${cfg.kind} ${id} refresh start name="${panelName}" series=${cfg.series.length}`);
+      const cycle = circular ? circularPlan(cfg, nowMs()) : null;
+      const ranges = cycle?.ranges ?? [getRange()];
       await ensureInverterNames(cfg.series);
+      if (!isCurrent()) return;
       if (!cfg.series.length) {
+        cfg.comparisons = null;
         setPanelTitleMeta(id, '');
         cfg.instance.clear();
         cfg.instance.setOption({
           backgroundColor: 'transparent',
           title: { text: 'No series selected', left: 'center', top: 'middle', textStyle: { color: '#8ca0b8' } },
         });
-        appendConsoleLine(`duration ${id} refresh done (no series) elapsed=${Math.round(performance.now() - refreshT0)}ms`);
+        appendConsoleLine(`${cfg.kind} ${id} refresh done (no series) elapsed=${Math.round(performance.now() - refreshT0)}ms`);
         return;
       }
 
       const minPoints = chartMinPointsForPanel(id);
-      const granularity = normalizeChartGranularity(globalGranularity);
+      const granularity = cycle?.granularity ?? normalizeChartGranularity(globalGranularity);
       const displaySeries = cfg.series.map((s) => displaySeriesName(s));
       const prefixMap = displayPrefixMapByFirstSegment(displaySeries);
-      const batchQ = new URLSearchParams({
-        start: String(start),
-        end: String(end),
-        minPoints: String(minPoints),
-      });
-      if (granularity !== 'auto') batchQ.set('granularity', granularity);
-      for (const name of cfg.series) batchQ.append('series', name);
       const batchReqT0 = performance.now();
-      appendConsoleLine(`duration ${id} request start batch series=${cfg.series.length} granularity=${granularity} minPoints=${minPoints}`);
-      const batchResp = await apiJson(`/events?${batchQ}`);
-      const eventItems = Array.isArray(batchResp && batchResp.events)
-        ? batchResp.events
-        : ((batchResp && typeof batchResp.series === 'string') ? [batchResp] : []);
-      const eventsBySeries = new Map(eventItems.filter((x) => x && typeof x === 'object' && typeof x.series === 'string').map((x) => [x.series, x]));
+      const history = [];
+      // Keep comparison requests separate: a 24-hour view needs just one day per year.
+      const batches = await Promise.all(ranges.map(async ({ start, end }, age) => {
+        // Historical buckets stay fixed until their next center crosses the cutoff.
+        const width = granularityMsFromMode(granularity);
+        const key = age && JSON.stringify([cfg.series, granularity, Math.floor((end + width / 2) / width)]);
+        if (age && !reloadHistory && cfg.comparisons?.[age]?.key === key) {
+          history[age] = cfg.comparisons[age];
+          return history[age].batch;
+        }
+        const query = new URLSearchParams({ start: String(start), end: String(end), minPoints: String(minPoints) });
+        if (granularity !== 'auto') query.set('granularity', granularity);
+        for (const name of cfg.series) query.append('series', name);
+        const response = await apiJson(`/events?${query}`);
+        const batch = new Map((response.events ?? [response]).map(item => [item.series, item]));
+        if (age) history[age] = { key, batch };
+        return batch;
+      }));
+      if (!isCurrent()) return;
+      if (circular) cfg.comparisons = history;
+      const [eventsBySeries] = batches;
       const batchReqElapsedMs = Math.round(performance.now() - batchReqT0);
       appendConsoleLine(
-        `duration ${id} request done batch series=${cfg.series.length} returned=${eventItems.length} `
+        `${cfg.kind} ${id} request done batch series=${cfg.series.length} returned=${eventsBySeries.size} `
         + `elapsed=${batchReqElapsedMs}ms`
       );
 
@@ -5134,20 +5311,11 @@
           files: [],
         };
         const displayRule = effectiveDisplayRuleForSeries(name, unitForSeriesName(name), data.decimalPlaces);
-        const values = [];
-        for (const p of (data.points || [])) {
-          let rawValue;
-          if (Object.prototype.hasOwnProperty.call(p, 'value')) rawValue = p.value;
-          else if (Object.prototype.hasOwnProperty.call(p, 'avg')) rawValue = p.avg;
-          else continue;
-          const scaled = roundNumeric(applyDisplayScale(rawValue, displayRule));
-          if (typeof scaled === 'number' && Number.isFinite(scaled)) values.push(scaled);
-        }
-        values.sort((a, b) => a - b);
-        const n = values.length;
-        const points = values.map((v, idx) => [n <= 1 ? 0 : (idx * 100) / (n - 1), v]);
+        const points = circular
+          ? batches.map((batch, index) => circularSamples(cycle, ranges[index], batch.get(name)?.points, displayRule))
+          : durationSamples(data.points, displayRule);
         appendConsoleLine(
-          `duration ${id} batch item series=${name} points=${points.length} downsampled=${!!data.downsampled} `
+          `${cfg.kind} ${id} batch item series=${name} points=${points.length} downsampled=${!!data.downsampled} `
           + `files=${Array.isArray(data.files) ? data.files.length : 0}`
         );
         return {
@@ -5158,15 +5326,6 @@
           axisKey: (displayRule && displayRule.axisKey) || axisGroupKeyForSuffix(String(name).split('/').pop() || String(name)),
         };
       });
-
-      const axisOrder = [];
-      const axisIndexByKey = new Map();
-      for (const s of seriesResponses) {
-        if (!axisIndexByKey.has(s.axisKey)) {
-          axisIndexByKey.set(s.axisKey, axisOrder.length);
-          axisOrder.push(s.axisKey);
-        }
-      }
 
       const displayNameToSeries = new Map();
       for (const s of seriesResponses) {
@@ -5185,6 +5344,19 @@
           }
         }
         legendSelected[legendName] = enabled;
+      }
+
+      if (circular) {
+        drawCircularChart(cfg, cycle, seriesResponses, legendSelected);
+        return;
+      }
+      const axisOrder = [];
+      const axisIndexByKey = new Map();
+      for (const s of seriesResponses) {
+        if (!axisIndexByKey.has(s.axisKey)) {
+          axisIndexByKey.set(s.axisKey, axisOrder.length);
+          axisOrder.push(s.axisKey);
+        }
       }
 
       const axisSlot = 36;
@@ -5249,12 +5421,7 @@
         },
         yAxis: yAxes,
         series: seriesResponses.map((s, i) => {
-          const overrideColor = (cfg.seriesColorByName && typeof cfg.seriesColorByName[s.name] === 'string')
-            ? String(cfg.seriesColorByName[s.name]).trim()
-            : '';
-          const lineColor = overrideColor === AUTO_DARK_COLOR
-            ? seriesPaletteDark[i % seriesPaletteDark.length]
-            : (overrideColor || seriesPalette[i % seriesPalette.length]);
+          const lineColor = seriesPlotColor(cfg, s.name, i);
           const seriesAreaStyle = areaOpacity > 0 ? {
             origin: 'auto',
             color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
@@ -5282,9 +5449,17 @@
         }),
       }, true);
       appendConsoleLine(
-        `duration ${id} refresh done name="${panelName}" series=${seriesResponses.length} axes=${axisCount} `
+        `${cfg.kind} ${id} refresh done name="${panelName}" series=${seriesResponses.length} axes=${axisCount} `
         + `elapsed=${Math.round(performance.now() - refreshT0)}ms`
       );
+    } catch (error) {
+      if (circular && isCurrent()) {
+        cfg.instance.clear();
+        cfg.instance.setOption({
+          title: { text: 'Could not load circular chart', left: 'center', top: 'middle', textStyle: { color: '#bd8791', fontSize: 13 } },
+        });
+      }
+      throw error;
     } finally {
       setPanelBusy(id, false);
     }
@@ -6354,7 +6529,8 @@
     return id;
   }
 
-  function addDuration(initialSeries = [], options = {}) {
+  function addSeriesPlot(kind, initialSeries = [], options = {}) {
+    const circular = kind === 'circular';
     chartCounter += 1;
     const id = String(chartCounter);
 
@@ -6364,23 +6540,47 @@
       x: Number.isFinite(options.x) ? options.x : undefined,
       y: Number.isFinite(options.y) ? options.y : undefined,
       w: options.w || 6,
-      h: options.h || 3,
+      h: options.h || (circular ? 5 : 3),
     });
 
-    const panel = createDurationPanel(id);
+    const panel = createPanelDom(id);
+    const cycle = options.cycle === 'year' ? 'year' : 'day';
+    const cycleBin = circularBins.includes(options.cycleBin) ? options.cycleBin : '1m';
+    const previousYears = Number.isInteger(options.previousYears) && options.previousYears >= 0 && options.previousYears <= 5
+      ? options.previousYears : 0;
+    if (circular) {
+      panel.querySelector('.panel-spinner').insertAdjacentHTML('afterend', `
+        <select class="heatmap-series-select" data-action="circular-range" data-id="${id}" aria-label="Circular chart range" title="Rolling time range">
+          <option value="day">Last 24h</option>
+          <option value="year">Last 365 days</option>
+        </select>
+        <select class="heatmap-series-select" data-action="circular-bin" data-id="${id}" aria-label="Circular chart resolution" title="24-hour resolution">
+          ${circularBins.map(bin => `<option value="${bin}">${bin}</option>`).join('')}
+          <option value="day" disabled>Day</option>
+        </select>
+        <select class="heatmap-series-select" data-action="circular-compare" data-id="${id}" aria-label="Previous years" title="Overlay the same period in earlier years">
+          <option value="0">Compare off</option>
+          ${[1, 2, 3, 4, 5].map(n => `<option value="${n}">Prev. ${n} year${n === 1 ? '' : 's'}</option>`).join('')}
+        </select>`);
+      panel.querySelector('[data-action="circular-range"]').value = cycle;
+      panel.querySelector('[data-action="circular-compare"]').value = previousYears;
+      updateCircularBin(panel, cycle, cycleBin);
+    }
     node.querySelector('.grid-stack-item-content').appendChild(panel);
 
-    const chartEl = document.getElementById(`duration-${id}`);
+    const chartEl = panel.querySelector('.chart');
     const instance = echarts.init(chartEl, null, { renderer: 'canvas' });
     const initialDotStyle = normalizeDotStyle(
       options.dotStyle !== undefined ? options.dotStyle : (options.showSymbols ? 1 : 0)
     );
     const initialAreaOpacity = options.areaOpacity !== undefined
       ? normalizeAreaOpacity(options.areaOpacity)
-      : 0.3;
+      : circular ? 0.1 : 0.3;
     charts.set(id, {
       id,
-      kind: 'duration',
+      kind,
+      revision: 0,
+      ...(circular ? { cycle, cycleBin, previousYears } : {}),
       node,
       instance,
       series: [...initialSeries],
@@ -6399,7 +6599,7 @@
     });
     instance.on('legendselectchanged', (ev) => {
       const c = charts.get(id);
-      if (!c || c.kind !== 'duration') return;
+      if (!c || c.kind !== kind) return;
       const displayName = ev && typeof ev.name === 'string' ? ev.name : '';
       if (!displayName) return;
       const list = c.displayNameToSeries instanceof Map ? c.displayNameToSeries.get(displayName) : null;
@@ -6411,12 +6611,12 @@
       for (const rawName of list) {
         c.legendEnabledBySeries[rawName] = selected;
       }
-      appendConsoleLine(`duration ${id} legend ${selected ? 'enabled' : 'disabled'} name=${displayName}`);
+      appendConsoleLine(`${kind} ${id} legend ${selected ? 'enabled' : 'disabled'} name=${displayName}`);
     });
-    appendConsoleLine(`duration ${id} created series=${initialSeries.length}`);
+    appendConsoleLine(`${kind} ${id} created series=${initialSeries.length}`);
     updateTitle(id);
     if (!options.deferRefresh) {
-      refreshDuration(id).catch((err) => console.error(err));
+      refreshSeriesPlot(id).catch((err) => console.error(err));
     }
     return id;
   }
@@ -6743,7 +6943,7 @@
     c.liveChartObserver?.disconnect();
     c.stateObserver?.disconnect();
     appendConsoleLine(`panel ${id} removed type=${c.kind || 'unknown'}`);
-    if ((c.kind === 'chart' || c.kind === 'duration' || c.kind === 'heatmap' || c.kind === 'bar' || c.kind === 'solarnoon' || c.kind === 'energy-balance' || c.kind === 'energy-states') && c.instance) {
+    if ((c.kind === 'chart' || c.kind === 'duration' || c.kind === 'circular' || c.kind === 'heatmap' || c.kind === 'bar' || c.kind === 'solarnoon' || c.kind === 'energy-balance' || c.kind === 'energy-states') && c.instance) {
       c.instance.dispose();
     }
     if (consolePanelId === id) {
@@ -6764,7 +6964,7 @@
 
   function removeChart(id) {
     const c = charts.get(id);
-    if (!c || (c.kind !== 'chart' && c.kind !== 'duration' && c.kind !== 'solarnoon')) return;
+    if (!c || (c.kind !== 'chart' && c.kind !== 'duration' && c.kind !== 'circular' && c.kind !== 'solarnoon')) return;
     removePanel(id);
   }
 
@@ -6983,9 +7183,10 @@
         });
         continue;
       }
-      if (ch.type === 'duration') {
+      if (ch.type === 'duration' || ch.type === 'circular') {
         const series = Array.isArray(ch.series) ? ch.series.filter((s) => typeof s === 'string') : [];
-        addDuration(series, {
+        addSeriesPlot(ch.type, series, {
+          cycle: ch.cycle, cycleBin: ch.cycleBin, previousYears: ch.previousYears,
           x: Number(ch.x),
           y: Number(ch.y),
           w: Number(ch.w) || 6,
@@ -7147,8 +7348,8 @@
           refreshSolarNoon(id).catch((err) => console.error(err));
         } else if (c.kind === 'heatmap') {
           refreshHeatmap(id).catch((err) => console.error(err));
-        } else if (c.kind === 'duration') {
-          refreshDuration(id).catch((err) => console.error(err));
+        } else if (c.kind === 'duration' || c.kind === 'circular') {
+          refreshSeriesPlot(id).catch((err) => console.error(err));
         } else {
           refreshChart(id).catch((err) => console.error(err));
         }
@@ -7646,13 +7847,14 @@
         label: c.label || null,
       };
     }
-    if (c.kind === 'duration' || c.kind === 'chart') {
+    if (c.kind === 'duration' || c.kind === 'circular' || c.kind === 'chart') {
       return {
         type: c.kind,
         x: Number(nodeInfo.x || 0),
         y: Number(nodeInfo.y || 0),
         w: Number(nodeInfo.w || 6),
         h: Number(nodeInfo.h || 3),
+        ...(c.kind === 'circular' ? { cycle: c.cycle, cycleBin: c.cycleBin, previousYears: c.previousYears } : {}),
         series: Array.isArray(c.series) ? [...c.series] : [],
         dotStyle: normalizeDotStyle(c.dotStyle),
         areaOpacity: normalizeAreaOpacity(c.areaOpacity),
@@ -7914,8 +8116,8 @@
       refreshSolarNoon(activeChartId).catch((err) => console.error(err));
     } else if (c.kind === 'heatmap') {
       refreshHeatmap(activeChartId).catch((err) => console.error(err));
-    } else if (c.kind === 'duration') {
-      refreshDuration(activeChartId).catch((err) => console.error(err));
+    } else if (c.kind === 'duration' || c.kind === 'circular') {
+      refreshSeriesPlot(activeChartId).catch((err) => console.error(err));
     } else {
       refreshChart(activeChartId).catch((err) => console.error(err));
     }
@@ -8061,7 +8263,7 @@
       setAddWindowMenuOpen(false);
       const kind = String(target.dataset.kind || '').toLowerCase();
       if (kind === 'chart') addChart();
-      else if (kind === 'duration') addDuration();
+      else if (kind === 'duration' || kind === 'circular') addSeriesPlot(kind);
       else if (kind === 'stat') addStat();
       else if (kind === 'bar') addBar();
       else if (kind === 'heatmap') addHeatmap();
@@ -8315,6 +8517,17 @@
         }
         else cfg.stateMode = target.value;
         initializeAndRefreshEnergyStates(cfg.id).catch(console.error);
+      }
+      return;
+    }
+    if (target instanceof HTMLSelectElement && ['circular-range', 'circular-bin', 'circular-compare'].includes(target.dataset.action)) {
+      const cfg = charts.get(target.dataset.id);
+      if (cfg?.kind === 'circular') {
+        if (target.dataset.action === 'circular-range') cfg.cycle = target.value;
+        if (target.dataset.action === 'circular-bin') cfg.cycleBin = target.value;
+        if (target.dataset.action === 'circular-compare') cfg.previousYears = Number(target.value);
+        updateCircularBin(cfg.node, cfg.cycle, cfg.cycleBin);
+        refreshSeriesPlot(cfg.id).catch(console.error);
       }
       return;
     }
@@ -8656,8 +8869,8 @@
       + ` yMin=${c.yMin === null ? 'auto' : c.yMin} yMax=${c.yMax === null ? 'auto' : c.yMax}`
     );
     updateTitle(activeSettingsChartId);
-    if (c.kind === 'duration') {
-      refreshDuration(activeSettingsChartId).catch((err) => console.error(err));
+    if (c.kind === 'duration' || c.kind === 'circular') {
+      refreshSeriesPlot(activeSettingsChartId).catch((err) => console.error(err));
     } else if (c.kind === 'solarnoon') {
       refreshSolarNoon(activeSettingsChartId).catch((err) => console.error(err));
     } else {
@@ -9444,7 +9657,7 @@
 
   grid.on('resizestop', () => {
     charts.forEach((c) => {
-      if ((c.kind === 'chart' || c.kind === 'duration' || c.kind === 'heatmap' || c.kind === 'bar' || c.kind === 'solarnoon' || c.kind === 'energy-balance') && c.instance) {
+      if ((c.kind === 'chart' || c.kind === 'duration' || c.kind === 'circular' || c.kind === 'heatmap' || c.kind === 'bar' || c.kind === 'solarnoon' || c.kind === 'energy-balance') && c.instance) {
         c.instance.resize();
         if (c.kind === 'chart') drawChartOverview(c);
       }
@@ -9455,7 +9668,7 @@
 
   window.addEventListener('resize', () => {
     charts.forEach((c) => {
-      if ((c.kind === 'chart' || c.kind === 'duration' || c.kind === 'heatmap' || c.kind === 'bar' || c.kind === 'solarnoon' || c.kind === 'energy-balance') && c.instance) {
+      if ((c.kind === 'chart' || c.kind === 'duration' || c.kind === 'circular' || c.kind === 'heatmap' || c.kind === 'bar' || c.kind === 'solarnoon' || c.kind === 'energy-balance') && c.instance) {
         c.instance.resize();
         if (c.kind === 'chart') drawChartOverview(c);
       }
