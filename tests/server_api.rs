@@ -224,6 +224,56 @@ fn live_bucket_closes_after_append() {
     );
 }
 
+/// A clock change moves the UTC slot for the same local time. Each available
+/// interval contributes once, and absent times of day stay empty.
+#[test]
+fn daily_profile_groups_local_times_across_offset_changes() {
+    let server = Server::start();
+    for (date, values) in [
+        ("2026-02-20", vec![8, 10, 12, 4, 6, 8]),
+        ("2026-02-21", vec![20, 30, 40]),
+    ] {
+        compact(
+            &server
+                .root
+                .join("archive")
+                .join(format!("dsda_{date}.15m.tsdb")),
+            900_000,
+            3,
+            &[("power", &values)],
+        );
+    }
+    let query = format!(
+        "/daily-profile?series=power&series=missing&start=0&end={}&granularity=15m&offset=0:15&offset={}:30",
+        FEB_20 + 2 * DAY,
+        FEB_20 + DAY
+    );
+    let response = server.get(&query);
+    let slots = response["profiles"][0]["averages"].as_array().unwrap();
+    assert_eq!(slots.len(), 96);
+    assert_eq!(slots[1], 10.0);
+    assert_eq!(slots[2], 18.0);
+    assert!(slots[3..].iter().all(Value::is_null));
+    assert!(response["profiles"][1]["averages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(Value::is_null));
+    // A partial hour on the second day still contributes one hourly mean.
+    let hourly = server.get(&format!(
+        "/daily-profile?series=power&start=0&end={}&granularity=1h",
+        FEB_20 + 2 * DAY
+    ));
+    let hours = hourly["profiles"][0]["averages"].as_array().unwrap();
+    assert_eq!(hours.len(), 24);
+    assert_eq!(hours[0], 19.0);
+    assert!(hours[1..].iter().all(Value::is_null));
+    assert_eq!(
+        server.request("GET", &query.replace("15m", "1s"), None).0,
+        400
+    );
+}
+
 /// Checks archive lookup, one-second raw fallback, and cached summaries from a chart request.
 #[test]
 fn archive_only_day_supplies_events_and_stats() {

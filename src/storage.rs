@@ -244,9 +244,9 @@ impl Storage {
         ))
     }
 
-    /// Finds UTC days worth considering for an energy query over `start..end`.
+    /// Finds UTC days worth considering for a query over `start..end`.
     /// For long ranges, avoid a filesystem probe for every empty day in the chart.
-    pub fn energy_days(&self, start: i64, end: i64) -> Vec<i64> {
+    pub fn available_days(&self, start: i64, end: i64) -> Vec<i64> {
         let days = start.div_euclid(DAY)..=(end - 1).div_euclid(DAY);
         if days.end() - days.start() <= 30
             || [Family::Main, Family::Mqtt]

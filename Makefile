@@ -1,6 +1,7 @@
 .PHONY: tsdb_server test lint
 
-CARGO ?= cargo
+# rustup installs Cargo here even when the calling shell hasn't loaded its PATH.
+CARGO ?= $(or $(shell command -v cargo),$(wildcard $(HOME)/.cargo/bin/cargo),cargo)
 
 tsdb_server:
 	$(CARGO) build --release --locked --target-dir target --bin tsdb_server

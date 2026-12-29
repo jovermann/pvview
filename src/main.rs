@@ -172,6 +172,9 @@ impl App {
             (Method::GET, "/events") => {
                 return Ok(json_response(self.queries.events(&parse_query(query))?))
             }
+            (Method::GET, "/daily-profile") => {
+                return json_value(&self.queries.daily_profile(&parse_query(query))?)
+            }
             (Method::POST, "/energy-balance") => {
                 let request = energy::EnergyRequest::parse(parse_body(&body)?)?;
                 return json_value(&self.queries.energy_balance(request)?);

@@ -723,6 +723,118 @@ impl Queries {
         self.real_day(files, family, storage_name, window, width, false)
     }
 
+    /// Selects the coarsest available archive for a file family and UTC date
+    /// up to the requested width. Raw-only days use the requested width.
+    fn archive_width(&self, family: Family, date: &str, width: i64) -> i64 {
+        LEVELS
+            .iter()
+            .rev()
+            .map(|&(level, _)| level)
+            .filter(|&level| level <= width)
+            .find(|&level| self.storage.compact(family, date, level).is_some())
+            .unwrap_or(width)
+    }
+
+    /// Folds numeric archive buckets into a typical local day for each requested series.
+    /// The browser supplies UTC offset changes so historical wall times follow its zone.
+    /// Only a single storage day and the per-slot sums and counts are held at once.
+    pub fn daily_profile(&self, params: &Params) -> ApiResult<Value> {
+        let (start, end) = range(params, false)?;
+        let names = requested_series(params)?;
+        let resolution = required(params, "granularity")?;
+        let width = LEVELS
+            .iter()
+            .find(|&&(ms, label)| ms >= 900_000 && label == resolution)
+            .map(|&(ms, _)| ms)
+            .ok_or_else(|| ApiError::bad("Daily profiles require 15m or 1h"))?;
+        let mut offsets = Vec::new();
+        for entry in params.get("offset").into_iter().flatten() {
+            let (time, minutes) = entry
+                .split_once(':')
+                .ok_or_else(|| ApiError::bad("Expected offset=time:minutes"))?;
+            let time = timestamp(time)?;
+            let minutes = minutes
+                .parse::<i64>()
+                .ok()
+                .filter(|n| (-1440..=1440).contains(n))
+                .ok_or_else(|| ApiError::bad("Invalid UTC offset in minutes"))?;
+            offsets.push((time, minutes * 60_000));
+        }
+        offsets.sort_unstable();
+        let today = Utc::now().timestamp_millis().div_euclid(DAY) * DAY;
+        let virtual_config = self.virtual_config()?;
+        let mut bins = vec![vec![(0.0, 0u64); (DAY / width) as usize]; names.len()];
+        let mut decimals: Vec<Option<u8>> = vec![None; names.len()];
+        for day in self.storage.available_days(start, end + 1) {
+            let window = DayWindow::new(day, start, end, today);
+            let files = self.storage.view();
+            let main_width = self.archive_width(Family::Main, &window.date, width);
+            let mqtt_width = self.archive_width(Family::Mqtt, &window.date, width);
+            let mut evaluator = Evaluator::new(
+                self,
+                &files,
+                &virtual_config,
+                day,
+                window.start..=window.end,
+                main_width,
+                today,
+            );
+            for (i, name) in names.iter().enumerate() {
+                let input_width = match Family::from_series(name).0 {
+                    Family::Main => main_width,
+                    Family::Mqtt => mqtt_width,
+                };
+                let data = self.day_series(name, &files, &window, input_width, &mut evaluator)?;
+                decimals[i] = decimals[i].max(data.decimals);
+                // Give each observed interval equal weight even when an older
+                // archive has more (or fewer) source points per interval.
+                for group in data.points.chunk_by(|a, b| {
+                    a.timestamp().div_euclid(width) == b.timestamp().div_euclid(width)
+                }) {
+                    let time = group[0].timestamp().div_euclid(width) * width + width / 2;
+                    if time < start || time > end {
+                        continue;
+                    }
+                    let mut total = 0.0;
+                    let mut readings = 0;
+                    for point in group {
+                        let value = match point {
+                            Point::Scalar { value, .. } => value.number(),
+                            Point::Bucket { values, .. } => Some(values.avg),
+                        };
+                        if let Some(value) = value.filter(|v| v.is_finite()) {
+                            total += value;
+                            readings += 1;
+                        }
+                    }
+                    if readings == 0 {
+                        continue;
+                    }
+                    let value = total / f64::from(readings);
+                    let next = offsets.partition_point(|&(from, _)| from <= time);
+                    let offset = if next == 0 { 0 } else { offsets[next - 1].1 };
+                    let slot = (time + offset).rem_euclid(DAY) / width;
+                    let (sum, count) = &mut bins[i][slot as usize];
+                    *sum += value;
+                    *count += 1;
+                }
+            }
+        }
+        let profiles: Vec<_> = names
+            .iter()
+            .zip(bins)
+            .zip(decimals)
+            .map(|((name, slots), precision)| {
+                let averages: Vec<_> = slots
+                    .into_iter()
+                    .map(|(sum, count)| (count > 0).then(|| sum / count as f64))
+                    .collect();
+                json!({"series": name, "decimalPlaces": precision, "averages": averages})
+            })
+            .collect();
+        Ok(json!({"profiles": profiles}))
+    }
+
     /// Computes signed power integrals in every requested interval. One day's
     /// snapshots are retained at a time even for queries spanning many years.
     pub fn energy_balance(&self, request: EnergyRequest) -> ApiResult<Value> {
@@ -739,26 +851,15 @@ impl Queries {
         let mut bins = vec![vec![EnergyBin::default(); boundaries.len() - 1]; series.len()];
         let virtual_config = self.virtual_config()?;
         if start < end {
-            for day in self.storage.energy_days(start, end) {
+            for day in self.storage.available_days(start, end) {
                 let clip = start.max(day)..end.min(day + DAY);
                 // Include every slot of partial source buckets at either edge.
                 let read_start = day.max(clip.start - MAX_HOLD_MS).div_euclid(width) * width;
                 let read_end = ((clip.end - 1).div_euclid(width) * width + width - 1).min(now);
                 let window = DayWindow::new(day, read_start, read_end, today);
                 let files = self.storage.view();
-                // Prefer a finer archive over scanning a full stream when the
-                // requested level is absent. Live days still use averaged buckets.
-                let archive_width = |family| {
-                    LEVELS
-                        .iter()
-                        .rev()
-                        .map(|&(level, _)| level)
-                        .filter(|&level| level <= width)
-                        .find(|&level| self.storage.compact(family, &window.date, level).is_some())
-                        .unwrap_or(width)
-                };
-                let main_width = archive_width(Family::Main);
-                let mqtt_width = archive_width(Family::Mqtt);
+                let main_width = self.archive_width(Family::Main, &window.date, width);
+                let mqtt_width = self.archive_width(Family::Mqtt, &window.date, width);
                 let mut evaluator = Evaluator::new(
                     self,
                     &files,

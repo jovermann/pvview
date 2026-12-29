@@ -17,6 +17,7 @@ In-flight reads and responses can temporarily use additional memory.
 | `GET /health` | Startup version check |
 | `GET /series` | Series picker and MQTT log catalog |
 | `GET /events` | Charts and MQTT logs, with both single-series and batch requests |
+| `GET /daily-profile` | Circular chart averages by local time of day |
 | `POST /energy-balance` | Directional power integrals for Energy balance |
 | `GET /stats` | Current and maximum values for stat widgets |
 | `GET /cache-stats` and `DELETE /cache-stats` | Inspect and clear the Rust server caches |
@@ -133,6 +134,21 @@ can use that day's `dsda_*.1s.tsdb`; its response can therefore report
 `downsampled: true` and `granularityMs: 1000`. Synthetic MQTT JSON fields
 are extracted from raw values, then optionally bucketed. Their output
 precision is three decimals.
+
+### Daily averages by time of day
+
+`GET /daily-profile` takes inclusive `start` and `end`, one or more
+`series` parameters, and `granularity=15m` or `granularity=1h`. The dashboard
+uses `start=0` for all available history. Each optional `offset=time:minutes`
+sets the number of minutes east of UTC from that timestamp onward. Supply
+the initial offset and repeat at each local clock change. UTC is the default.
+
+The response contains `profiles` in request order. Each entry has `series`,
+`decimalPlaces` and `averages`, an array of 96 or 24 numbers starting at
+local midnight. Each observed interval contributes its mean once to the
+slot containing its center. Empty slots are `null`. During a clock change,
+both occurrences of a repeated interval contribute and skipped intervals
+leave gaps for that day.
 
 ### Energy balance
 

@@ -5061,13 +5061,52 @@
     }
   }
 
+  const circularZoomFactors = [1, 1.5, 2, 3, 4, 5, 6, 7, 8, 9, 10];
   const circularBins = chartGranularityOptions.filter(bin => granularityMsFromMode(bin) > 0);
+  const annualBins = ['day', 'week', 'month'];
 
-  function updateCircularBin(panel, cycle, bin) {
+  const profileBins = ['15m', '1h'];
+  const profileCycles = ['average-year', 'average-all'];
+
+  function updateCircularBin(panel, cfg) {
     const picker = panel.querySelector('[data-action="circular-bin"]');
-    picker.disabled = cycle === 'year';
-    picker.querySelector('[value="day"]').hidden = !picker.disabled;
-    picker.value = picker.disabled ? 'day' : bin;
+    const annual = cfg.cycle === 'year';
+    const profile = profileCycles.includes(cfg.cycle);
+    const bins = profile ? profileBins : annual ? annualBins : circularBins;
+    picker.replaceChildren(...bins.map(bin => new Option(annual ? bin[0].toUpperCase() + bin.slice(1) : bin, bin)));
+    picker.value = profile ? cfg.profileBin : annual ? cfg.annualBin : cfg.cycleBin;
+    panel.querySelector('[data-action="circular-compare"]').hidden = profile;
+  }
+
+  // Send only offset changes. Locate the first minute of each clock change
+  // so, for example, summer and winter readings at 08:00 share one slot.
+  function appendProfileOffsets(query, start, end) {
+    const day = 86400000;
+    let offset = -new Date(start).getTimezoneOffset();
+    query.append('offset', `${start}:${offset}`);
+    for (let from = start; from < end; from += day) {
+      let right = Math.min(end, from + day);
+      const next = -new Date(right).getTimezoneOffset();
+      if (next === offset) continue;
+      let left = from;
+      while (right - left > 60000) {
+        const mid = Math.floor((left + right) / 120000) * 60000;
+        if (-new Date(mid).getTimezoneOffset() === offset) left = mid;
+        else right = mid;
+      }
+      query.append('offset', `${right}:${next}`);
+      offset = next;
+    }
+  }
+
+  // Place each mean halfway through its clock interval. Repeat the first
+  // point to close the trace across midnight, keeping empty intervals open.
+  function profileSamples(plan, averages, rule) {
+    const samples = averages.map((mean, i) => [
+      applyDisplayScale(mean, rule), 12 * (i + 0.5) / averages.length, i * plan.step,
+    ]);
+    if (samples.length) samples.push(samples[0]);
+    return samples;
   }
 
   // Polar angle units are two hours or one calendar month. Fractional
@@ -5086,8 +5125,16 @@
   function circularPlan(cfg, end) {
     const annual = cfg.cycle === 'year';
     const day = 86400000;
+    if (profileCycles.includes(cfg.cycle)) {
+      const step = granularityMsFromMode(cfg.profileBin);
+      const cutoff = Math.floor(end / step) * step;
+      const start = cfg.cycle === 'average-all' ? 0 : cutoff - 365 * day;
+      return { profile: true, step, granularity: cfg.profileBin, ranges: [{ start, end: cutoff }] };
+    }
     const span = annual ? 365 * day : day;
-    const step = annual ? day : granularityMsFromMode(cfg.cycleBin);
+    const monthly = annual && cfg.annualBin === 'month';
+    const step = annual ? day * (cfg.annualBin === 'week' ? 7 : 1) : granularityMsFromMode(cfg.cycleBin);
+    const count = monthly ? 12 : Math.ceil(span / step);
     const current = new Date(end);
     const hand = circularPosition(end, annual);
     const ranges = Array.from({ length: cfg.previousYears + 1 }, (_, offset) => {
@@ -5098,25 +5145,40 @@
       cutoff.setDate(Math.min(current.getDate(), lastDay));
       return { start: +cutoff - span, end: +cutoff };
     });
-    const count = span / step;
-    const angles = Array.from({ length: count }, (_, i) => {
-      const midpoint = ranges[0].start + (i + 0.5) * step;
-      return annual ? circularPosition(midpoint, true) : (hand + 12 * (i + 0.5) / count) % 12;
+    // Work back from the cutoff so only the oldest bin can be partial.
+    // Clamp month ends independently to avoid drifting after February.
+    for (const range of ranges) {
+      range.edges = Array.from({ length: count + 1 }, (_, i) => {
+        if (i === 0) return range.start;
+        if (i === count) return range.end;
+        const remaining = count - i;
+        if (!monthly) return range.end - remaining * step;
+        const date = new Date(range.end);
+        const month = date.getMonth() - remaining;
+        const last = new Date(date.getFullYear(), month + 1, 0).getDate();
+        return date.setMonth(month, Math.min(date.getDate(), last));
+      });
+    }
+    const { edges } = ranges[0];
+    const angles = edges.slice(1).map((right, i) => {
+      const midpoint = (edges[i] + right) / 2;
+      return annual ? circularPosition(midpoint, true) : (hand + 12 * (midpoint - end) / span + 12) % 12;
     });
     return { annual, ranges, hand, step, angles, granularity: annual ? '1h' : cfg.cycleBin };
   }
 
-  // Reduce hourly archive averages to one mean per rolling 24-hour slot
-  // for the annual trace. Explicit nulls preserve gaps in every trace.
+  // Combine archive averages by sample count. Explicit nulls preserve gaps.
   function circularSamples(plan, range, points, rule) {
-    const { angles, step } = plan;
+    const { angles } = plan;
     const count = angles.length;
     const sums = new Float64Array(count);
     const weights = new Float64Array(count);
+    let index = 0;
     for (const point of points ?? []) {
+      if (!(point.timestamp >= range.start && point.timestamp < range.end)) continue;
+      while (point.timestamp >= range.edges[index + 1]) index++;
       const value = applyDisplayScale(point.avg ?? point.value, rule);
-      const index = Math.floor((point.timestamp - range.start) / step);
-      if (!Number.isFinite(value) || !Number.isInteger(index) || index < 0 || index >= count) continue;
+      if (!Number.isFinite(value)) continue;
       const weight = point.count > 0 ? point.count : 1;
       sums[index] += value * weight;
       weights[index] += weight;
@@ -5124,7 +5186,7 @@
     return Array.from(sums, (sum, i) => [
       weights[i] ? sum / weights[i] : null,
       angles[i],
-      range.start + i * step,
+      range.edges[i],
     ]);
   }
 
@@ -5137,11 +5199,59 @@
       : (overrideColor || seriesPalette[i % seriesPalette.length]);
   }
 
+  // Reserve only the space needed by the outside tick labels and legend.
+  function circularLayout(cfg) {
+    const width = cfg.instance.getWidth();
+    const height = cfg.instance.getHeight();
+    const labelWidth = cfg.cycle === 'year' ? 27 : 18;
+    // On wide windows the scrolling legend fits to the left of the circle.
+    const sideLegend = (width - height) / 2 >= 150;
+    const legendHeight = sideLegend ? 0 : 22;
+    const radius = Math.max(1, Math.min(width / 2 - labelWidth, (height - legendHeight) / 2 - 16));
+    const center = [width / 2, Math.max(height / 2, radius + 16 + legendHeight)];
+    const legend = { right: sideLegend ? (width + height) / 2 : 6 };
+    return { polar: { center, radius }, legend };
+  }
+
+  // A global gradient uses the polar origin even if the trace is off center.
+  function circularFill(color, { center, radius }) {
+    return new echarts.graphic.RadialGradient(center[0], center[1], radius, [
+      { offset: 0, color: rgbaFromHex(color, 0) },
+      { offset: 1, color },
+    ], true);
+  }
+
+  function resizeCircularChart(cfg) {
+    if (!cfg.circularFills || !cfg.instance.getModel()?.getComponent('polar')) return;
+    const { polar, legend } = circularLayout(cfg);
+    const series = cfg.circularFills.map(({ id, color }) => ({
+      id, areaStyle: { color: circularFill(color, polar) },
+    }));
+    cfg.instance.setOption({ polar, legend, series });
+  }
+
+  function applyCircularZoom(cfg, reset = false) {
+    const { instance, zoomFactor, yMin, yMax } = cfg;
+    if (!instance.getModel()?.getComponent('radiusAxis')) return;
+    if (reset) instance.setOption({ radiusAxis: { min: yMin, max: yMax } });
+    if (zoomFactor === 1) return;
+    // Use ECharts' rounded automatic bounds as the baseline, keeping the
+    // innermost value fixed so changing factors never compounds the scale.
+    const [min, max] = instance.getModel().getComponent('radiusAxis').axis.scale.getExtent();
+    if (Number.isFinite(min) && max > min && Number.isFinite(max)) {
+      instance.setOption({ radiusAxis: { min, max: min + (max - min) / zoomFactor } });
+    }
+  }
+
   function drawCircularChart(cfg, plan, responses, selected) {
     const dots = dotVisual(cfg.dotStyle);
     const month = new Intl.DateTimeFormat(undefined, { month: 'short' });
-    const dateTime = new Intl.DateTimeFormat(undefined, plan.annual
+    const dateTime = new Intl.DateTimeFormat(undefined, plan.profile
+      ? { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }
+      : plan.annual
       ? { dateStyle: 'medium' } : { dateStyle: 'medium', timeStyle: plan.step < 60000 ? 'medium' : 'short' });
+    const { polar, legend } = circularLayout(cfg);
+    cfg.circularFills = [];
     const series = [];
     let hasData = false;
     for (const [index, response] of responses.entries()) {
@@ -5152,34 +5262,40 @@
         const data = points[age];
         if (!data.some(([value]) => value !== null)) continue;
         hasData = true;
+        const id = `trace-${index}-${age}`;
+        const fill = !age && cfg.areaOpacity > 0;
+        if (fill) cfg.circularFills.push({ id, color });
         series.push({
+          id,
           name: displayName, type: 'line', coordinateSystem: 'polar', data,
           encode: { radius: 0, angle: 1 }, connectNulls: false,
           showSymbol: age === 0 && dots.showSymbol, symbol: dots.symbol, symbolSize: dots.symbolSize,
           z: age ? 2 : 4, itemStyle: { color },
-          lineStyle: { color, width: age ? 1 : 2, opacity: age ? 0.8 - age * 0.1 : 1 },
-          areaStyle: !age && cfg.areaOpacity ? { color, opacity: cfg.areaOpacity } : undefined,
+          lineStyle: { color, width: age ? 0.7 : 1, opacity: age ? 0.8 - age * 0.1 : 1 },
+          areaStyle: fill ? { color: circularFill(color, polar), opacity: cfg.areaOpacity } : undefined,
           emphasis: { focus: 'series' },
           tooltip: { valueFormatter: value => formatValueWithUnit(value, response.displayRule.unit, response.displayRule.decimals) },
         });
       }
     }
 
-    // Draw the sweep at the request cutoff, independently of missing or late readings.
-    const radians = plan.hand * Math.PI / 6;
-    series.push({
-      type: 'custom', coordinateSystem: 'polar', silent: true, z: 8,
-      tooltip: { show: false }, encode: { radius: -1, angle: -1 }, data: [0],
-      renderItem({ coordSys: { cx, cy, r } }) {
-        const x = cx + r * Math.sin(radians);
-        const y = cy - r * Math.cos(radians);
-        return { type: 'group', children: [
-          { type: 'line', shape: { x1: cx, y1: cy, x2: x, y2: y },
-            style: { stroke: '#fff', lineWidth: 1.5, shadowBlur: 4, shadowColor: '#ffffff88' } },
-          { type: 'circle', shape: { cx: x, cy: y, r: 3 }, style: { fill: '#fff' } },
-        ] };
-      },
-    });
+    // The average day has no single update position.
+    if (!plan.profile) {
+      const radians = plan.hand * Math.PI / 6 + Math.PI;
+      series.push({
+        type: 'custom', coordinateSystem: 'polar', silent: true, z: 8,
+        tooltip: { show: false }, encode: { radius: -1, angle: -1 }, data: [0],
+        renderItem({ coordSys: { cx, cy, r } }) {
+          const x = cx + r * Math.sin(radians);
+          const y = cy - r * Math.cos(radians);
+          return { type: 'group', children: [
+            { type: 'line', shape: { x1: cx, y1: cy, x2: x, y2: y },
+              style: { stroke: '#fff', lineWidth: 1.5, shadowBlur: 4, shadowColor: '#ffffff88' } },
+            { type: 'circle', shape: { cx: x, cy: y, r: 3 }, style: { fill: '#fff' } },
+          ] };
+        },
+      });
+    }
     const units = [...new Set(responses.map(s => s.displayRule.unit).filter(Boolean))];
     setPanelTitleMeta(cfg.id, units.join(' / '));
     cfg.instance.setOption({
@@ -5188,19 +5304,19 @@
         text: 'No samples in this period', left: 'center', top: 'middle',
         textStyle: { color: '#b8c5d5', backgroundColor: '#171b23', padding: 5, fontSize: 12 },
       },
-      polar: { center: ['50%', '54%'], radius: '72%' },
+      polar,
       legend: {
-        type: 'scroll', top: 0, left: 6, right: 6, selected,
+        type: 'scroll', top: 0, left: 6, ...legend, selected,
         data: [...cfg.displayNameToSeries.keys()], textStyle: { color: '#c6d2e0', fontSize: 11 },
         itemWidth: 15, itemHeight: 8, pageTextStyle: { color: '#c6d2e0' },
       },
       angleAxis: {
-        type: 'value', min: 0, max: 12, interval: 1, startAngle: 90, clockwise: true,
+        type: 'value', min: 0, max: 12, interval: 1, startAngle: -90, clockwise: true,
         axisLine: { lineStyle: { color: '#56677e' } },
         axisTick: { show: false },
         splitLine: { show: true, lineStyle: { color: '#334053' } },
         axisLabel: {
-          color: '#b7c8db', fontSize: 11, margin: 6,
+          color: '#b7c8db', fontSize: 11, margin: 4,
           formatter: tick => tick === 12 ? '' : plan.annual
             ? month.format(new Date(2001, tick, 1)) : String(tick * 2).padStart(2, '0'),
         },
@@ -5227,6 +5343,7 @@
       },
       series,
     }, true);
+    applyCircularZoom(cfg);
   }
 
   function durationSamples(points, displayRule) {
@@ -5279,19 +5396,26 @@
       const history = [];
       // Keep comparison requests separate: a 24-hour view needs just one day per year.
       const batches = await Promise.all(ranges.map(async ({ start, end }, age) => {
-        // Historical buckets stay fixed until their next center crosses the cutoff.
+        // A profile changes only at completed bin boundaries. Historical
+        // comparisons stay fixed until their next center crosses the cutoff.
+        const profile = cycle?.profile;
         const width = granularityMsFromMode(granularity);
-        const key = age && JSON.stringify([cfg.series, granularity, Math.floor((end + width / 2) / width)]);
-        if (age && !reloadHistory && cfg.comparisons?.[age]?.key === key) {
+        const key = profile
+          ? JSON.stringify([cfg.series, granularity, start, end])
+          : age && JSON.stringify([cfg.series, granularity, Math.floor((end + width / 2) / width)]);
+        if (key && !reloadHistory && cfg.comparisons?.[age]?.key === key) {
           history[age] = cfg.comparisons[age];
           return history[age].batch;
         }
-        const query = new URLSearchParams({ start: String(start), end: String(end), minPoints: String(minPoints) });
+        const query = new URLSearchParams({ start, end: profile ? end - 1 : end });
+        if (profile) appendProfileOffsets(query, start, end);
+        else query.set('minPoints', minPoints);
         if (granularity !== 'auto') query.set('granularity', granularity);
         for (const name of cfg.series) query.append('series', name);
-        const response = await apiJson(`/events?${query}`);
-        const batch = new Map((response.events ?? [response]).map(item => [item.series, item]));
-        if (age) history[age] = { key, batch };
+        const response = await apiJson(`/${profile ? 'daily-profile' : 'events'}?${query}`);
+        const items = profile ? response.profiles : response.events ?? [response];
+        const batch = new Map(items.map(item => [item.series, item]));
+        if (key) history[age] = { key, batch };
         return batch;
       }));
       if (!isCurrent()) return;
@@ -5311,7 +5435,9 @@
           files: [],
         };
         const displayRule = effectiveDisplayRuleForSeries(name, unitForSeriesName(name), data.decimalPlaces);
-        const points = circular
+        const points = cycle?.profile
+          ? [profileSamples(cycle, data.averages ?? [], displayRule)]
+          : circular
           ? batches.map((batch, index) => circularSamples(cycle, ranges[index], batch.get(name)?.points, displayRule))
           : durationSamples(data.points, displayRule);
         appendConsoleLine(
@@ -6544,27 +6670,37 @@
     });
 
     const panel = createPanelDom(id);
-    const cycle = options.cycle === 'year' ? 'year' : 'day';
+    const cycle = ['year', ...profileCycles].includes(options.cycle) ? options.cycle : 'day';
+    const profileBin = profileBins.includes(options.profileBin) ? options.profileBin : '15m';
+    const zoomFactor = circularZoomFactors.includes(options.zoomFactor) ? options.zoomFactor : 1;
+    const annualBin = annualBins.includes(options.annualBin) ? options.annualBin : 'day';
     const cycleBin = circularBins.includes(options.cycleBin) ? options.cycleBin : '1m';
     const previousYears = Number.isInteger(options.previousYears) && options.previousYears >= 0 && options.previousYears <= 5
       ? options.previousYears : 0;
     if (circular) {
+      panel.classList.add('circular-panel');
       panel.querySelector('.panel-spinner').insertAdjacentHTML('afterend', `
         <select class="heatmap-series-select" data-action="circular-range" data-id="${id}" aria-label="Circular chart range" title="Rolling time range">
           <option value="day">Last 24h</option>
           <option value="year">Last 365 days</option>
+          <option value="average-year">24h average of last year</option>
+          <option value="average-all">24h average for all</option>
         </select>
-        <select class="heatmap-series-select" data-action="circular-bin" data-id="${id}" aria-label="Circular chart resolution" title="24-hour resolution">
-          ${circularBins.map(bin => `<option value="${bin}">${bin}</option>`).join('')}
-          <option value="day" disabled>Day</option>
+        <select class="heatmap-series-select" data-action="circular-bin" data-id="${id}" aria-label="Circular chart resolution" title="Averaging interval">
         </select>
         <select class="heatmap-series-select" data-action="circular-compare" data-id="${id}" aria-label="Previous years" title="Overlay the same period in earlier years">
           <option value="0">Compare off</option>
           ${[1, 2, 3, 4, 5].map(n => `<option value="${n}">Prev. ${n} year${n === 1 ? '' : 's'}</option>`).join('')}
-        </select>`);
+        </select>
+        <label class="panel-check" title="Magnify the inner part of the chart">Zoom
+          <select class="heatmap-series-select" data-action="circular-zoom" data-id="${id}" aria-label="Zoom">
+            ${circularZoomFactors.map(factor => `<option value="${factor}">${factor.toFixed(1)}${factor === 1 ? ' (Auto)' : ''}</option>`).join('')}
+          </select>
+        </label>`);
       panel.querySelector('[data-action="circular-range"]').value = cycle;
       panel.querySelector('[data-action="circular-compare"]').value = previousYears;
-      updateCircularBin(panel, cycle, cycleBin);
+      panel.querySelector('[data-action="circular-zoom"]').value = zoomFactor;
+      updateCircularBin(panel, { cycle, cycleBin, annualBin, profileBin });
     }
     node.querySelector('.grid-stack-item-content').appendChild(panel);
 
@@ -6580,7 +6716,7 @@
       id,
       kind,
       revision: 0,
-      ...(circular ? { cycle, cycleBin, previousYears } : {}),
+      ...(circular ? { cycle, cycleBin, annualBin, profileBin, previousYears, zoomFactor } : {}),
       node,
       instance,
       series: [...initialSeries],
@@ -6611,6 +6747,7 @@
       for (const rawName of list) {
         c.legendEnabledBySeries[rawName] = selected;
       }
+      if (circular && c.zoomFactor !== 1) applyCircularZoom(c, true);
       appendConsoleLine(`${kind} ${id} legend ${selected ? 'enabled' : 'disabled'} name=${displayName}`);
     });
     appendConsoleLine(`${kind} ${id} created series=${initialSeries.length}`);
@@ -7186,7 +7323,7 @@
       if (ch.type === 'duration' || ch.type === 'circular') {
         const series = Array.isArray(ch.series) ? ch.series.filter((s) => typeof s === 'string') : [];
         addSeriesPlot(ch.type, series, {
-          cycle: ch.cycle, cycleBin: ch.cycleBin, previousYears: ch.previousYears,
+          cycle: ch.cycle, cycleBin: ch.cycleBin, annualBin: ch.annualBin, profileBin: ch.profileBin, previousYears: ch.previousYears, zoomFactor: ch.zoomFactor,
           x: Number(ch.x),
           y: Number(ch.y),
           w: Number(ch.w) || 6,
@@ -7854,7 +7991,7 @@
         y: Number(nodeInfo.y || 0),
         w: Number(nodeInfo.w || 6),
         h: Number(nodeInfo.h || 3),
-        ...(c.kind === 'circular' ? { cycle: c.cycle, cycleBin: c.cycleBin, previousYears: c.previousYears } : {}),
+        ...(c.kind === 'circular' ? { cycle: c.cycle, cycleBin: c.cycleBin, annualBin: c.annualBin, profileBin: c.profileBin, previousYears: c.previousYears, zoomFactor: c.zoomFactor } : {}),
         series: Array.isArray(c.series) ? [...c.series] : [],
         dotStyle: normalizeDotStyle(c.dotStyle),
         areaOpacity: normalizeAreaOpacity(c.areaOpacity),
@@ -8520,13 +8657,27 @@
       }
       return;
     }
+    if (target instanceof HTMLSelectElement && target.dataset.action === 'circular-zoom') {
+      const cfg = charts.get(target.dataset.id);
+      if (cfg?.kind === 'circular') {
+        cfg.zoomFactor = Number(target.value);
+        applyCircularZoom(cfg, true);
+      }
+      return;
+    }
     if (target instanceof HTMLSelectElement && ['circular-range', 'circular-bin', 'circular-compare'].includes(target.dataset.action)) {
       const cfg = charts.get(target.dataset.id);
       if (cfg?.kind === 'circular') {
-        if (target.dataset.action === 'circular-range') cfg.cycle = target.value;
-        if (target.dataset.action === 'circular-bin') cfg.cycleBin = target.value;
+        if (target.dataset.action === 'circular-range') {
+          cfg.cycle = target.value;
+          updateCircularBin(cfg.node, cfg);
+        }
+        if (target.dataset.action === 'circular-bin') {
+          if (profileCycles.includes(cfg.cycle)) cfg.profileBin = target.value;
+          else if (cfg.cycle === 'year') cfg.annualBin = target.value;
+          else cfg.cycleBin = target.value;
+        }
         if (target.dataset.action === 'circular-compare') cfg.previousYears = Number(target.value);
-        updateCircularBin(cfg.node, cfg.cycle, cfg.cycleBin);
         refreshSeriesPlot(cfg.id).catch(console.error);
       }
       return;
@@ -9659,6 +9810,7 @@
     charts.forEach((c) => {
       if ((c.kind === 'chart' || c.kind === 'duration' || c.kind === 'circular' || c.kind === 'heatmap' || c.kind === 'bar' || c.kind === 'solarnoon' || c.kind === 'energy-balance') && c.instance) {
         c.instance.resize();
+        if (c.kind === 'circular') resizeCircularChart(c);
         if (c.kind === 'chart') drawChartOverview(c);
       }
     });
@@ -9670,6 +9822,7 @@
     charts.forEach((c) => {
       if ((c.kind === 'chart' || c.kind === 'duration' || c.kind === 'circular' || c.kind === 'heatmap' || c.kind === 'bar' || c.kind === 'solarnoon' || c.kind === 'energy-balance') && c.instance) {
         c.instance.resize();
+        if (c.kind === 'circular') resizeCircularChart(c);
         if (c.kind === 'chart') drawChartOverview(c);
       }
     });

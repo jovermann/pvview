@@ -364,6 +364,19 @@ main { padding: 2px; }
   font-size: 12px;
 }
 
+.circular-panel .panel-actions {
+  gap: 4px;
+}
+
+.circular-panel .heatmap-series-select {
+  padding-inline: 3px;
+  field-sizing: content;
+}
+
+.circular-panel .chart {
+  min-height: 0;
+}
+
 select[id^="solarnoon-method-"] {
   min-width: 260px;
   max-width: 300px;
