@@ -5069,6 +5069,8 @@
   const profileCycles = ['average-year', 'average-all'];
 
   function updateCircularBin(panel, cfg) {
+    const range = panel.querySelector('[data-action="circular-range"]');
+    range.title = range.selectedOptions[0].title;
     const picker = panel.querySelector('[data-action="circular-bin"]');
     const annual = cfg.cycle === 'year';
     const profile = profileCycles.includes(cfg.cycle);
@@ -5296,8 +5298,6 @@
         },
       });
     }
-    const units = [...new Set(responses.map(s => s.displayRule.unit).filter(Boolean))];
-    setPanelTitleMeta(cfg.id, units.join(' / '));
     cfg.instance.setOption({
       backgroundColor: 'transparent', animation: false,
       title: hasData ? undefined : {
@@ -6681,10 +6681,10 @@
       panel.classList.add('circular-panel');
       panel.querySelector('.panel-spinner').insertAdjacentHTML('afterend', `
         <select class="heatmap-series-select" data-action="circular-range" data-id="${id}" aria-label="Circular chart range" title="Rolling time range">
-          <option value="day">Last 24h</option>
-          <option value="year">Last 365 days</option>
-          <option value="average-year">24h average of last year</option>
-          <option value="average-all">24h average for all</option>
+          <option value="day" title="Last 24h">24h</option>
+          <option value="year" title="Last 365 days">365d</option>
+          <option value="average-year" title="24h average of last year">24h avg/y</option>
+          <option value="average-all" title="24h average for all">24h avg/all</option>
         </select>
         <select class="heatmap-series-select" data-action="circular-bin" data-id="${id}" aria-label="Circular chart resolution" title="Averaging interval">
         </select>
@@ -6692,11 +6692,9 @@
           <option value="0">Compare off</option>
           ${[1, 2, 3, 4, 5].map(n => `<option value="${n}">Prev. ${n} year${n === 1 ? '' : 's'}</option>`).join('')}
         </select>
-        <label class="panel-check" title="Magnify the inner part of the chart">Zoom
-          <select class="heatmap-series-select" data-action="circular-zoom" data-id="${id}" aria-label="Zoom">
-            ${circularZoomFactors.map(factor => `<option value="${factor}">${factor.toFixed(1)}${factor === 1 ? ' (Auto)' : ''}</option>`).join('')}
-          </select>
-        </label>`);
+        <select class="heatmap-series-select" data-action="circular-zoom" data-id="${id}" aria-label="Zoom" title="Zoom into the center">
+          ${circularZoomFactors.map(factor => `<option value="${factor}">${factor.toFixed(1)}${factor === 1 ? ' (Auto)' : ''}</option>`).join('')}
+        </select>`);
       panel.querySelector('[data-action="circular-range"]').value = cycle;
       panel.querySelector('[data-action="circular-compare"]').value = previousYears;
       panel.querySelector('[data-action="circular-zoom"]').value = zoomFactor;

@@ -292,16 +292,16 @@ IPv4 interfaces with `--host 0.0.0.0`.
 From another device, open `http://<server-lan-ip>:8080`.
 
 Choose **Add window → Circular chart** and click **Series** to plot readings
-clockwise. **Last 24h** places local midnight at the bottom and noon at the top.
+clockwise. **24h** places local midnight at the bottom and noon at the top.
 Choose a resolution from one second to one hour. The default is one minute.
-**Last 365 days** places January 1 at the bottom and July 1 at the top. Choose
+**365d** places January 1 at the bottom and July 1 at the top. Choose
 **Day**, **Week**, or **Month** to average hourly readings over rolling intervals
 counted back from the latest refresh. The oldest interval can be partial.
 The white line marks the latest refresh time. Both views use a rolling period
 independent of the dashboard time range.
 
-**24h average of last year** shows a typical day over the last 365 days.
-**24h average for all** uses the entire available history. Each point averages
+**24h avg/y** shows a typical day over the last 365 days.
+**24h avg/all** uses the entire available history. Each point averages
 the readings for the same local time of day, for example 08:00–08:15.
 Choose **15m** (default) or **1h**. Missing intervals contribute no readings.
 Both views account for daylight saving time and use the latest complete interval.
