@@ -1489,3 +1489,32 @@ menu:has([data-window-transfer]) {
   max-width: 100%;
   min-width: 0;
 }
+
+.overview-host { position: relative; }
+.overview-buttons {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  gap: 0;
+}
+.energy-state-slider + .overview-buttons {
+  position: static;
+  grid-area: 3 / 1;
+  justify-self: end;
+  align-self: end;
+}
+.energy-state-slider[hidden] + .overview-buttons,
+.overview-buttons[hidden] { display: none; }
+.overview-buttons button {
+  width: 13px;
+  height: 14px;
+  padding: 0;
+  border: 1px solid #556476;
+  border-radius: 3px;
+  background: #202936;
+  color: #d7e4f1;
+  font: 12px/1 sans-serif;
+  cursor: pointer;
+}
+.overview-buttons button:hover,
+.overview-buttons button:focus-visible { background: #34495c; color: white; }

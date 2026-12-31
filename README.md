@@ -301,7 +301,9 @@ Choose a view from **Add window**. Drag its title to move it or drag a corner to
 
 The screenshots use recorded data and the **Power2** dashboard settings. Each window occupies the same three columns and three rows as its Heatmap. Views absent from Power2 use saved examples from the same installation.
 
-**Chart**, **Duration**, **Circular chart**, and **Solar Noon Shift** share line settings. Use **Series** to choose measurements. In the gear menu, set the title, series order and colors, dot style, fill opacity, and optional Y minimum and maximum. Click legend entries to toggle traces. Chart, Bar, and Heatmap also have an overview slider for panning and zooming within the window.
+**Chart**, **Duration**, **Circular chart**, and **Solar Noon Shift** share line settings. Use **Series** to choose measurements. In the gear menu, set the title, series order and colors, dot style, fill opacity, and optional Y minimum and maximum. Click legend entries to toggle traces.
+
+Chart, Bar, Heatmap, Energy balance, and Power states have an overview slider for local panning and zooming. Use **+** to halve the visible span, **−** to double it within the slider limits, and **↺** to restore the window’s initial range.
 
 ### Chart
 

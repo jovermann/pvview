@@ -2437,6 +2437,7 @@
       cfg.liveChartObserver = new ResizeObserver(() => drawLiveCharts(cfg));
       cfg.liveChartObserver.observe(hostEl);
     }
+    if (balance) bindOverviewButtons(id, instance);
     instance?.on('legendselectchanged', ({ name, selected }) => {
       if (selected[name]) disabledFlows.delete(name);
       else disabledFlows.add(name);
@@ -2531,6 +2532,71 @@
     },
   };
 
+  // ECharts includes the handle overhang in the slider's layout box.
+  // Shift that box without changing the width of the track or its preview.
+  function overviewSliderLayout({ left, right, bottom }) {
+    return { left: left - 3, right: right + 3, bottom };
+  }
+
+  // Keep the controls in the slider row even when the legend or axes resize.
+  const overviewControlsWidth = 42;
+  function bindOverviewButtons(id, instance) {
+    const host = instance.getDom();
+    host.classList.add('overview-host');
+    const group = document.createElement('div');
+    group.className = 'overview-buttons';
+    group.hidden = true;
+    for (const [symbol, label, factor] of [['+', 'Zoom in', 0.5], ['−', 'Zoom out', 2], ['↺', 'Reset zoom', 0]]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = symbol;
+      button.title = label;
+      button.setAttribute('aria-label', label);
+      button.addEventListener('click', event => {
+        event.stopPropagation();
+        const cfg = charts.get(id);
+        const zoom = instance.getModel()?.getComponent('dataZoom')?.option;
+        if (!cfg || !zoom) return;
+        const nav = cfg.chartNavigator;
+        const balance = cfg.balanceOverview;
+        const low = nav ? nav.historyStart : 0;
+        const high = nav ? nav.end : balance.count - 1;
+        const initial = nav ? nav.defaultStart : balance.count - balance.visibleCount;
+        const minSpan = nav ? (nav.minSpan ?? 1000) : 0;
+        let start = Math.max(low, initial);
+        let end = high;
+        if (factor) {
+          const span = zoom.endValue - zoom.startValue;
+          const size = balance ? Math.round((span + 1) * factor) - 1 : Math.round(span * factor);
+          const next = Math.min(high - low, zoom.maxValueSpan ?? Infinity, Math.max(minSpan, size));
+          start = Math.max(low, Math.min(high - next, Math.round((zoom.startValue + zoom.endValue - next) / 2)));
+          end = start + next;
+        }
+        instance.dispatchAction({ type: 'dataZoom', dataZoomIndex: 0, startValue: start, endValue: end });
+        if (!factor && nav) nav.userSelection = false;
+      });
+      group.appendChild(button);
+    }
+    for (const type of ['pointerdown', 'mousedown', 'touchstart', 'dblclick']) {
+      group.addEventListener(type, event => event.stopPropagation());
+    }
+    const stateSlider = host.classList.contains('energy-state-slider');
+    if (stateSlider) host.after(group);
+    else host.appendChild(group);
+    instance.on('rendered', () => {
+      const zoom = instance.getModel()?.getComponent('dataZoom')?.option;
+      group.hidden = !zoom;
+      if (!zoom) return;
+      const [left, center] = overviewTrackCenter(instance, zoom.left, zoom.bottom, zoom.height);
+      const bottom = Math.round(instance.getHeight() - center - zoom.height / 2);
+      if (stateSlider) group.style.marginBottom = bottom + 'px';
+      else {
+        group.style.left = Math.max(0, left - overviewControlsWidth) + 'px';
+        group.style.bottom = bottom + 'px';
+      }
+    });
+  }
+
   function overviewTrackCenter(instance, left, bottom, height) {
     // Refresh the group's transform before measuring, including during legend events.
     const zoom = instance.getModel()?.getComponent('dataZoom');
@@ -2550,7 +2616,7 @@
 
   function energyBalanceOverview(cfg) {
     const { stacks, count, sliderHeight, sliderBottom } = cfg.balanceOverview;
-    const width = energyBalancePlotWidth(cfg);
+    const width = cfg.instance.getModel().getComponent('grid').coordinateSystem.getRect().width;
     const columns = Math.min(count, Math.ceil(width));
     const upper = new Float64Array(columns);
     const lower = new Float64Array(columns);
@@ -2688,7 +2754,7 @@
     const sliderHeight = overviewSliderHeight;
     const sliderGap = 8;
     const sliderBottom = bottomLegendHeight + sliderGap;
-    cfg.balanceOverview = { stacks, count, sliderHeight, sliderBottom };
+    cfg.balanceOverview = { stacks, count, visibleCount, sliderHeight, sliderBottom };
     updateEnergyBalanceToggle(cfg);
     cfg.instance.setOption({
       animation: false,
@@ -2699,8 +2765,8 @@
       },
       dataZoom: [{
         ...overviewSliderStyle, startValue: count - visibleCount, endValue: count - 1,
-        maxValueSpan: visibleCount - 1, left: energyBalanceMargins.left, right: energyBalanceMargins.right,
-        bottom: sliderBottom,
+        maxValueSpan: visibleCount - 1,
+        ...overviewSliderLayout({ ...energyBalanceMargins, left: energyBalanceMargins.left + leftPadding, bottom: sliderBottom }),
       }],
       xAxis: {
         type: 'category', data: edges.slice(0, -1),
@@ -3409,7 +3475,7 @@
     const start = energyStateRangeStart(cfg.stateRange, now);
     const navigator = chartNavigator(cfg, start, now, names, cfg.stateRange, energyStateRangeStart('10y', now));
     navigator.stateScope = scope;
-    const layout = { left: 3, right: 3, bottom: 10 };
+    const layout = { left: 0, right: 0, bottom: 8 };
     navigator.layout = layout;
     cfg.instance.setOption({
       animation: false,
@@ -3417,7 +3483,7 @@
       xAxis: { type: 'time', show: false, min: navigator.historyStart, max: now },
       yAxis: { show: false },
       dataZoom: [{
-        ...overviewSliderStyle, ...layout, realtime: true, minValueSpan: 1000,
+        ...overviewSliderStyle, ...overviewSliderLayout(layout), realtime: true, minValueSpan: 1000,
         startValue: navigator.selection.start, endValue: navigator.selection.end,
       }],
     }, true);
@@ -4280,6 +4346,7 @@
       const defaultEnd = dayBoundary(end, 1);
       const defaultStart = dayBoundary(end, 1 - defaultColumns);
       const navigator = chartNavigator(cfg, defaultStart, defaultEnd, [cfg.activeSeries], cfg.xRangeMode);
+      navigator.minSpan = dayMs;
       navigator.maxSpan = defaultEnd - defaultStart;
       const selectedEnd = navigator.selection.end - 1;
       const visibleEnd = dayBoundary(selectedEnd, 1);
@@ -4424,7 +4491,8 @@
       const visualMax = maxColorValue === null ? 1 : maxColorValue;
 
       setPanelTitleMeta(id, showRefreshDurationDebug ? `${reqMs} ms` : '');
-      navigator.layout = { left: gridLeft, right: gridRight, bottom: sliderBottom };
+      if (cfg.instance.getHeight() !== cfg.hostEl.clientHeight) cfg.instance.resize();
+      navigator.layout = { left: Math.max(overviewControlsWidth, gridLeft), right: gridRight, bottom: sliderBottom };
       cfg.instance.setOption({
         backgroundColor: 'transparent',
         animation: false,
@@ -4532,6 +4600,7 @@
       // open interval (e.g. today) is included in the bar window.
       const defaultEnd = (Math.floor(Number(end) / intervalMs) + 1) * intervalMs;
       const navigator = chartNavigator(cfg, defaultEnd - defaultSlots * intervalMs, defaultEnd, cfg.series, interval);
+      navigator.minSpan = intervalMs;
       navigator.maxSpan = defaultSlots * intervalMs;
       const visibleEnd = Math.ceil(navigator.selection.end / intervalMs) * intervalMs;
       const slotCount = Math.min(defaultSlots, Math.max(1, Math.ceil((visibleEnd - navigator.selection.start) / intervalMs)));
@@ -4762,7 +4831,7 @@
       const gridRight = 8 + Math.floor(axisCount / 2) * axisSlot;
       const gridTop = 12;
       const sliderBottom = 8;
-      navigator.layout = { left: gridLeft, right: gridRight, bottom: sliderBottom };
+      navigator.layout = { left: Math.max(overviewControlsWidth, gridLeft), right: gridRight, bottom: sliderBottom };
       const displayRuleByLegendName = new Map();
       for (const s of seriesDefs) {
         if (!displayRuleByLegendName.has(s.displayName)) {
@@ -5671,7 +5740,7 @@
     const previous = cfg.chartNavigator;
     if (previous?.key === key) return previous;
     const historyLimit = Math.max(historyFloor, end - (end - start) * 20);
-    const navigator = { key, scope, end, axisIndex, historyStart: start, selection: { start, end }, overview: null };
+    const navigator = { key, scope, end, defaultStart: start, axisIndex, historyStart: start, selection: { start, end }, overview: null };
     if (previous?.scope === scope && previous.userSelection) {
       const selectedEnd = previous.selection.end;
       const selectedStart = Math.max(previous.selection.start, historyLimit, selectedEnd - (end - start));
@@ -5712,7 +5781,7 @@
       }],
       yAxis: [...yAxes, { gridIndex: 1, show: false }],
       dataZoom: [{
-        ...overviewSliderStyle, xAxisIndex: navigator.axisIndex, left, right, bottom, realtime: true,
+        ...overviewSliderStyle, xAxisIndex: navigator.axisIndex, ...overviewSliderLayout(navigator.layout), realtime: true,
         startValue: Math.max(navigator.historyStart, navigator.selection.start), endValue: navigator.selection.end,
         maxValueSpan: navigator.maxSpan,
       }],
@@ -5720,6 +5789,7 @@
   }
 
   function bindChartNavigator(id, instance, refresh) {
+    bindOverviewButtons(id, instance);
     let timer = null;
     let active = false;
     let pending = null;
@@ -5996,7 +6066,7 @@
     const gridRight = 8 + Math.floor(axisCount / 2) * axisSlot;
     const gridTop = 12;
     const sliderBottom = 8;
-    navigator.layout = { left: gridLeft, right: gridRight, bottom: sliderBottom };
+    navigator.layout = { left: Math.max(overviewControlsWidth, gridLeft), right: gridRight, bottom: sliderBottom };
     if (!navigator.overview) navigator.overview = chartOverviewData(eventItems);
 
     cfg.instance.setOption({
@@ -6039,7 +6109,7 @@
         bottom: 30 + overviewSliderHeight + sliderBottom,
       },
       dataZoom: [{
-        ...overviewSliderStyle, left: gridLeft, right: gridRight, bottom: sliderBottom,
+        ...overviewSliderStyle, ...overviewSliderLayout(navigator.layout),
         startValue: Math.max(navigator.historyStart, navigator.selection.start),
         endValue: navigator.selection.end, realtime: true,
       }],
