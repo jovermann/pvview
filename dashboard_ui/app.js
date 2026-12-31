@@ -5066,7 +5066,7 @@
   const annualBins = ['day', 'week', 'month'];
 
   const profileBins = ['15m', '1h'];
-  const profileCycles = ['average-year', 'average-all'];
+  const profileCycles = ['average-year', 'average-all', 'annual-average-all'];
 
   function updateCircularBin(panel, cfg) {
     const range = panel.querySelector('[data-action="circular-range"]');
@@ -5074,6 +5074,7 @@
     const picker = panel.querySelector('[data-action="circular-bin"]');
     const annual = cfg.cycle === 'year';
     const profile = profileCycles.includes(cfg.cycle);
+    picker.hidden = cfg.cycle === 'annual-average-all';
     const bins = profile ? profileBins : annual ? annualBins : circularBins;
     picker.replaceChildren(...bins.map(bin => new Option(annual ? bin[0].toUpperCase() + bin.slice(1) : bin, bin)));
     picker.value = profile ? cfg.profileBin : annual ? cfg.annualBin : cfg.cycleBin;
@@ -5104,9 +5105,13 @@
   // Place each mean halfway through its clock interval. Repeat the first
   // point to close the trace across midnight, keeping empty intervals open.
   function profileSamples(plan, averages, rule) {
-    const samples = averages.map((mean, i) => [
-      applyDisplayScale(mean, rule), 12 * (i + 0.5) / averages.length, i * plan.step,
-    ]);
+    const samples = averages.map((mean, i) => {
+      if (plan.annual) {
+        const date = new Date(2001, 0, i + 1, 12);
+        return [applyDisplayScale(mean, rule), circularPosition(+date, true), +date];
+      }
+      return [applyDisplayScale(mean, rule), 12 * (i + 0.5) / averages.length, i * plan.step];
+    });
     if (samples.length) samples.push(samples[0]);
     return samples;
   }
@@ -5128,6 +5133,11 @@
     const annual = cfg.cycle === 'year';
     const day = 86400000;
     if (profileCycles.includes(cfg.cycle)) {
+      if (cfg.cycle === 'annual-average-all') {
+        const cutoff = new Date(end);
+        cutoff.setHours(0, 0, 0, 0);
+        return { annual: true, profile: true, step: day, granularity: 'day', ranges: [{ start: 0, end: +cutoff }] };
+      }
       const step = granularityMsFromMode(cfg.profileBin);
       const cutoff = Math.floor(end / step) * step;
       const start = cfg.cycle === 'average-all' ? 0 : cutoff - 365 * day;
@@ -5205,7 +5215,7 @@
   function circularLayout(cfg) {
     const width = cfg.instance.getWidth();
     const height = cfg.instance.getHeight();
-    const labelWidth = cfg.cycle === 'year' ? 27 : 18;
+    const labelWidth = ['year', 'annual-average-all'].includes(cfg.cycle) ? 27 : 18;
     // On wide windows the scrolling legend fits to the left of the circle.
     const sideLegend = (width - height) / 2 >= 150;
     const legendHeight = sideLegend ? 0 : 22;
@@ -5248,7 +5258,9 @@
   function drawCircularChart(cfg, plan, responses, selected) {
     const dots = dotVisual(cfg.dotStyle);
     const month = new Intl.DateTimeFormat(undefined, { month: 'short' });
-    const dateTime = new Intl.DateTimeFormat(undefined, plan.profile
+    const dateTime = new Intl.DateTimeFormat(undefined, plan.annual && plan.profile
+      ? { month: 'short', day: 'numeric' }
+      : plan.profile
       ? { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }
       : plan.annual
       ? { dateStyle: 'medium' } : { dateStyle: 'medium', timeStyle: plan.step < 60000 ? 'medium' : 'short' });
@@ -6684,6 +6696,7 @@
           <option value="day" title="Last 24h">24h</option>
           <option value="year" title="Last 365 days">365d</option>
           <option value="average-year" title="24h average of last year">24h avg/y</option>
+          <option value="annual-average-all" title="Annual profile averaged over all years">365d avg/all</option>
           <option value="average-all" title="24h average for all">24h avg/all</option>
         </select>
         <select class="heatmap-series-select" data-action="circular-bin" data-id="${id}" aria-label="Circular chart resolution" title="Averaging interval">

@@ -291,8 +291,33 @@ IPv4 interfaces with `--host 0.0.0.0`.
 
 From another device, open `http://<server-lan-ip>:8080`.
 
-Choose **Add window → Circular chart** and click **Series** to plot readings
-clockwise. **24h** places local midnight at the bottom and noon at the top.
+Run the Python tests with `make test` and the Rust tests with `cargo test`.
+Rust unit tests live alongside the code in `src/`. Cargo automatically
+discovers Rust integration tests in `tests/`.
+
+## Views
+
+Choose a view from **Add window**. Drag its title to move it or drag a corner to resize it. The gear opens window settings, including **Move Window** and **Copy Window** to transfer the window and its settings to another saved dashboard. Save the dashboard to keep layout and configuration changes.
+
+The screenshots use recorded data and the **Power2** dashboard settings. Each window occupies the same three columns and three rows as its Heatmap. Views absent from Power2 use saved examples from the same installation.
+
+**Chart**, **Duration**, **Circular chart**, and **Solar Noon Shift** share line settings. Use **Series** to choose measurements. In the gear menu, set the title, series order and colors, dot style, fill opacity, and optional Y minimum and maximum. Click legend entries to toggle traces. Chart, Bar, and Heatmap also have an overview slider for panning and zooming within the window.
+
+### Chart
+
+Plot readings against time to see when changes happened and which series moved together. The dashboard time range and granularity control the initial plot. Hover for values, use **Spikes** in the dashboard toolbar to retain more extremes when downsampling, or use the shared line settings to highlight individual traces.
+
+![Power and battery charge plotted over two days](screenshots/views/chart.png)
+
+### Duration
+
+Rank each series’ readings in the selected time range from lowest to highest. At 90% on the horizontal axis, the curve shows the value at or below which roughly 90% of the samples fell. Choose series and use the shared line settings.
+
+![Solar power readings ranked from lowest to highest](screenshots/views/duration.png)
+
+### Circular chart
+
+Plot readings clockwise to compare daily or seasonal patterns. **24h** places local midnight at the bottom and noon at the top.
 Choose a resolution from one second to one hour. The default is one minute.
 **365d** places January 1 at the bottom and July 1 at the top. Choose
 **Day**, **Week**, or **Month** to average hourly readings over rolling intervals
@@ -306,6 +331,10 @@ the readings for the same local time of day, for example 08:00–08:15.
 Choose **15m** (default) or **1h**. Missing intervals contribute no readings.
 Both views account for daylight saving time and use the latest complete interval.
 
+**365d avg/all** shows the typical year. It averages each completed local day,
+then averages matching calendar dates across all available years. Missing days
+and February 29 are skipped.
+
 **Zoom** magnifies the center from **1.0 (Auto)** to **10.0**.
 At **2.0**, the inner half of the radial scale fills the circle.
 The fill fades to transparent at the center.
@@ -316,22 +345,49 @@ to compare dates and values. Missing intervals leave gaps. All traces share
 the radial scale. Set **Y Min** and **Y Max** in the window settings to keep
 that scale fixed across updates.
 
-Choose **Add window → Cache stats** to see cache usage, hit rates, sample
-ages, and the time since entries were filled at each resolution.
-**Clear cache** in the window title clears both server caches and refreshes the table.
+![Annual solar power profile with January at the bottom and July at the top](screenshots/views/circular.png)
 
-Add **Energy numbers** for a table of energy supplied and used in kWh. Select
-a local calendar year in the title bar or **All** for the entire recorded
-history, independent of the dashboard time range. The table uses the same
-series, signs, colors, and 15-minute averages as yearly Energy balance bars
-in Auto mode. Enable **Hide zero cells** in the window settings to leave
-values that round to 0.00 kWh blank. A dash indicates missing readings.
+### Stat
 
-Add **Energy balance** for signed supply and use history or **Live power flow**
-for current directions and kW. The dashboard preselects recognizable power
-meters and gives each flow a distinct color. Open **Series** in either window to
-edit the meters, their signs, and colors. Both windows use the same mapping,
-saved with the dashboard. Energy balance shows kWh in one-minute, ten-minute,
+Compare the latest readings in the selected time range, with maxima where applicable. **Series** selects rows and **Columns** selects the measurements shown for each row. Settings control the window name, row order, and font size for the main values.
+
+![Inverter readings arranged by device and measurement](screenshots/views/stat.png)
+
+### Bar
+
+Compare series in hourly, daily, weekly, or monthly intervals. Power readings are integrated to kWh and cumulative energy counters are differenced over each interval. Choose the interval in the title and meters under **Series**. Settings control the name, series order and colors, bar width, gap between bars, and gap between interval groups, all in pixels.
+
+![Daily energy production from an AC power series](screenshots/views/bar.png)
+
+### Heatmap
+
+Each column is a date and each row is a time of day. **Series** builds the list of measurements; the first dropdown switches the displayed measurement. Choose a palette, a linear, square-root, cube-root, or logarithmic color scale, and automatic or fixed 50 Hz frequency limits. Select 24–1,440 rows per day and an automatic or fixed date span. **DST** follows local clock changes. **Mask Gaps** fills missing cells from the same time on the previous day. Settings control the name, series order, and gap between cells.
+
+![Daily solar production colored by intensity with time of day on the vertical axis](screenshots/views/heatmap.png)
+
+### MQTT Explorer Table
+
+Inspect the latest payload for each MQTT topic. Filter by message age, sensor type, minimum messages per day, or text in the JSON. Click a column heading to sort. Settings let you rename the table and choose or reorder columns. The chart button transfers selected numeric fields to a new or existing chart, with options to append or replace series.
+
+![Received sensor topics with message ages, rates, and decoded fields](screenshots/views/mqtttable.png)
+
+### Solar Noon Shift
+
+Measure how far the center of each day’s solar production falls before or after 12:00 UTC. Choose the energy-weighted midpoint, the time half the day’s energy was produced, or the midpoint between the first and last readings above 10% or 50% of the daily peak. Choose plain values or moving mean, median, or exponential smoothing (3–180 days), a span of 1–5 or 10 years, and input granularity from raw to hourly. The shared line settings control appearance and series.
+
+![Daily shift in minutes relative to noon UTC](screenshots/views/solarnoon.png)
+
+### Console
+
+Inspect dashboard refreshes, query timings, and diagnostic messages. **API** logs individual requests, **Bar** inserts a visible separator in the log, and **Clear** clears the displayed log. Settings control the title and API logging. The dashboard’s global debug options can add per-bar values and timing details.
+
+![Timestamped dashboard refresh and bar calculation messages](screenshots/views/console.png)
+
+### Energy balance
+
+**Shared energy series.** Energy balance, Energy numbers, Live power flow, and Power states use the same dashboard mapping for solar PV, grid, battery, house, and generator. In **Series**, choose each meter, its units (Auto, W, kW, or MW), sign convention, and color. The picker filters for power series and can include series with unknown units. For a net house meter, leave generation already included in that meter unassigned.
+
+Energy balance shows kWh in one-minute, ten-minute,
 hourly, six-hour, daily, weekly, monthly, quarterly, and yearly intervals.
 The bin selector shows the automatic averaging interval, for example **Auto (5m)**.
 **Auto** uses 1-second averages for minute bars, 1-minute averages for
@@ -347,7 +403,26 @@ twenty screens of bars ending at the dashboard's selected end time. The left
 edge stops at the first bar with data. Totals are estimates from power samples,
 and the tooltip indicates partial coverage.
 
-Set the bar width and gap in the window settings. Bars default to 4 px. The live
+Set bar width and gap in pixels. Toggle individual categories in the upper and lower legends, or use **Enable All** and **Disable All** in the title.
+
+![Energy imported from the grid shown as daily bars](screenshots/views/energy-balance.png)
+
+### Energy numbers
+
+Add **Energy numbers** for a table of energy supplied and used in kWh. Select
+a local calendar year in the title bar or **All** for the entire recorded
+history, independent of the dashboard time range. The table uses the same
+series, signs, colors, and 15-minute averages as yearly Energy balance bars
+in Auto mode. Enable **Hide zero cells** in the window settings to leave
+values that round to 0.00 kWh blank. A dash indicates missing readings.
+
+![Supply and use totals by category in kilowatt-hours](screenshots/views/energy-numbers.png)
+
+### Live power flow
+
+Follow the direction and magnitude of current power at each device. The central bus shows total supply, use, and their difference. Battery charge appears inside the battery icon. Hover for meter values. The window uses the shared energy series and colors.
+
+The live
 window's settings also offer five icon sizes, a two-line or three-line layout,
 and a customizable bus name and icon. Use **Device placement** to set which
 side of the bus each device stays on. Arrows and pulses follow the measured
@@ -355,11 +430,15 @@ direction of power flow. The header's chart range controls the small meter
 charts. They show the last 15 minutes by default and can follow the dashboard's
 global range or be turned off.
 
+![Live grid import feeding the house through the inverter bus](screenshots/views/live-energy.png)
+
+### Power states
+
 Add **Power states** to see separate strips for grid import, idle, and feed-in,
 battery charge states, and PV and generator production. It uses the shared
 energy series and colors. The title controls set the bin size and range, and
 the window settings control power thresholds, battery charge thresholds, and
-the power that gives full color. Stronger readings fade toward white. Mean
+the battery charge series, and the power that gives full color. Stronger readings fade toward white. Mean
 power or charge selects the state for most bins. **Peak** and **Avg** shade
 the selected power state by the peak or average contribution in that
 direction. **Sum** uses the signed net average in kW. Battery shading uses mean
@@ -385,17 +464,13 @@ as a solid gray line in the Battery chart.
 In window settings, **Compact** places device names beside their state labels.
 **Auto** uses that layout in short windows. **Standard** keeps the headings above the strips.
 
-**Chart**, **Bar**, and **Heatmap** windows have an overview slider for local
-zooming and panning. It previews up to 20 times the initial visible span of
-available history. Moving the slider reloads data for that window.
+![Grid, battery, PV, and generator states with their corresponding traces](screenshots/views/energy-states.png)
 
-Use **Move Window** or **Copy Window** in a window's settings to send it to
-another saved dashboard with its current settings and grid size. Moving also
-saves the source dashboard's updated layout.
+### Cache stats
 
-Run the Python tests with `make test` and the Rust tests with `cargo test`.
-Rust unit tests live alongside the code in `src/`. Cargo automatically
-discovers Rust integration tests in `tests/`.
+See how much of the configured memory budget is in use, then scroll through each resolution class and the cached series summaries. Each row shows entry count, size, share of cached bytes, hits, misses, hit rate, evictions, and skipped entries. Data ages describe the samples. Fill ages tell you when the entries entered the cache. **Clear cache** empties the server caches and refreshes the table. The budget is set when starting the server with `--mem-limit`.
+
+![Server cache usage, hit rates, and evictions broken down by resolution](screenshots/views/cache-stats.png)
 
 ## `tsdb_extract_from_influxdb.py`
 

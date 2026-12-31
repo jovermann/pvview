@@ -7,7 +7,7 @@ use crate::storage::{basename, label, Family, FileView, Storage, DAY, LEVELS};
 use crate::tsdb::{Aggregate, Point, Scalar};
 use crate::virtual_series::Evaluator;
 use crate::{ApiError, ApiResult};
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -742,11 +742,12 @@ impl Queries {
         let (start, end) = range(params, false)?;
         let names = requested_series(params)?;
         let resolution = required(params, "granularity")?;
-        let width = LEVELS
-            .iter()
-            .find(|&&(ms, label)| ms >= 900_000 && label == resolution)
-            .map(|&(ms, _)| ms)
-            .ok_or_else(|| ApiError::bad("Daily profiles require 15m or 1h"))?;
+        let annual = resolution == "day";
+        let width = match resolution {
+            "day" | "1h" => 3_600_000,
+            "15m" => 900_000,
+            _ => return Err(ApiError::bad("Profiles require 15m, 1h or day")),
+        };
         let mut offsets = Vec::new();
         for entry in params.get("offset").into_iter().flatten() {
             let (time, minutes) = entry
@@ -763,7 +764,9 @@ impl Queries {
         offsets.sort_unstable();
         let today = Utc::now().timestamp_millis().div_euclid(DAY) * DAY;
         let virtual_config = self.virtual_config()?;
-        let mut bins = vec![vec![(0.0, 0u64); (DAY / width) as usize]; names.len()];
+        let slots = if annual { 365 } else { (DAY / width) as usize };
+        let mut bins = vec![vec![(0.0, 0u64); slots]; names.len()];
+        let mut local_days = vec![HashMap::<i64, (f64, u64)>::new(); names.len()];
         let mut decimals: Vec<Option<u8>> = vec![None; names.len()];
         for day in self.storage.available_days(start, end + 1) {
             let window = DayWindow::new(day, start, end, today);
@@ -814,9 +817,27 @@ impl Queries {
                     let next = offsets.partition_point(|&(from, _)| from <= time);
                     let offset = if next == 0 { 0 } else { offsets[next - 1].1 };
                     let slot = (time + offset).rem_euclid(DAY) / width;
-                    let (sum, count) = &mut bins[i][slot as usize];
+                    let (sum, count) = if annual {
+                        local_days[i]
+                            .entry((time + offset).div_euclid(DAY))
+                            .or_default()
+                    } else {
+                        &mut bins[i][slot as usize]
+                    };
                     *sum += value;
                     *count += 1;
+                }
+            }
+        }
+        // A sparse day and a complete day each contribute one daily mean.
+        // Map by month and day so leap years never shift the March–December slots.
+        for (slots, days) in bins.iter_mut().zip(local_days) {
+            for (day, (sum, count)) in days {
+                let date = DateTime::from_timestamp_millis(day * DAY).unwrap();
+                if let Some(key) = date.with_year(2001) {
+                    let bin = &mut slots[key.ordinal0() as usize];
+                    bin.0 += sum / count as f64;
+                    bin.1 += 1;
                 }
             }
         }

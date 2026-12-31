@@ -274,6 +274,34 @@ fn daily_profile_groups_local_times_across_offset_changes() {
     );
 }
 
+/// Calendar dates line up after leap day and partial days receive equal weight.
+#[test]
+fn annual_profile_averages_matching_dates() {
+    let server = Server::start();
+    for (date, values) in [
+        ("2024-02-29", vec![99, 99, 99]),
+        ("2024-03-01", vec![2, 2, 2, 6, 6, 6]),
+        ("2025-03-01", vec![10, 10, 10]),
+    ] {
+        compact(
+            &server
+                .root
+                .join("archive")
+                .join(format!("dsda_{date}.1h.tsdb")),
+            3_600_000,
+            3,
+            &[("power", &values)],
+        );
+    }
+    let response = server.get(&format!(
+        "/daily-profile?series=power&start=0&end={FEB_20}&granularity=day"
+    ));
+    let slots = response["profiles"][0]["averages"].as_array().unwrap();
+    assert_eq!(slots.len(), 365);
+    assert_eq!(slots[59], 7.0);
+    assert_eq!(slots.iter().filter(|v| !v.is_null()).count(), 1);
+}
+
 /// Checks archive lookup, one-second raw fallback, and cached summaries from a chart request.
 #[test]
 fn archive_only_day_supplies_events_and_stats() {

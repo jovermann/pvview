@@ -150,6 +150,10 @@ slot containing its center. Empty slots are `null`. During a clock change,
 both occurrences of a repeated interval contribute and skipped intervals
 leave gaps for that day.
 
+For an annual profile, use `granularity=day`. Each series returns 365 means
+ordered from January 1 to December 31. Each observed local date contributes
+one daily mean from hourly readings. February 29 is omitted.
+
 ### Energy balance
 
 `POST /energy-balance` accepts a JSON object with `series` (1–16
