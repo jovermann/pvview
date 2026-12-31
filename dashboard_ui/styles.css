@@ -954,7 +954,7 @@ menu:has([data-window-transfer]) {
   flex-direction: column;
   justify-content: space-between;
   padding: 1px 0 1px 8px;
-  color: #a4b4c6;
+  color: #aebbc9;
   font-size: 9px;
   line-height: 10px;
   font-variant-numeric: tabular-nums;
@@ -1047,7 +1047,7 @@ menu:has([data-window-transfer]) {
   grid-column: 2;
   position: relative;
   height: 15px;
-  color: #adbac9;
+  color: #aebbc9;
   font-size: 10px;
   font-variant-numeric: tabular-nums;
 }

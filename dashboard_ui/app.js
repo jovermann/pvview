@@ -428,12 +428,21 @@
     return md;
   }
 
-  function formatBarAxisTickLabel(ts, interval, index) {
+  function localDayKey(time) {
+    const d = new Date(Number(time));
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function hasScrolledStart(nav) {
+    return nav?.userSelection && Math.abs(nav.selection.start - Math.max(nav.defaultStart, nav.historyStart)) > 1;
+  }
+
+  function formatBarAxisTickLabel(ts, interval) {
     const d = new Date(Number(ts));
     const pad2 = (n) => String(n).padStart(2, '0');
     const mode = normalizeBarInterval(interval);
     if (mode === 'hour') {
-      if (d.getHours() === 0 || index === 0) {
+      if (d.getHours() === 0) {
         return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
       }
       return `${pad2(d.getHours())}:00`;
@@ -446,7 +455,7 @@
     }
     const prevTs = Number(ts) - barIntervalMs(mode);
     const prev = new Date(prevTs);
-    const yearChanged = index === 0 || d.getFullYear() !== prev.getFullYear();
+    const yearChanged = d.getFullYear() !== prev.getFullYear();
     if (yearChanged || d.getDate() === 1) {
       return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
     }
@@ -2518,6 +2527,7 @@
     };
   }
 
+  const axisTickColor = '#aebbc9';
   const overviewSliderHeight = 12;
   const overviewSliderStyle = {
     type: 'slider', xAxisIndex: 0, height: overviewSliderHeight, showDetail: false,
@@ -2742,7 +2752,8 @@
         : cfg.interval === 'year' ? { year: 'numeric' }
           : cfg.interval === 'month' ? { month: 'short', year: 'numeric' }
             : { month: 'short', day: 'numeric' });
-    const formatInterval = (value) => {
+    const formatInterval = (value, index) => {
+      if (index === 0 && Number(value) !== edges[count - visibleCount]) return localDayKey(value);
       const date = new Date(Number(value));
       if (cfg.interval === 'quarter') return `Q${Math.floor(date.getMonth() / 3) + 1} ${date.getFullYear()}`;
       return intervalFormatter.format(date);
@@ -2770,11 +2781,11 @@
       }],
       xAxis: {
         type: 'category', data: edges.slice(0, -1),
-        axisLabel: { color: '#aebbc9', formatter: formatInterval },
+        axisLabel: { color: axisTickColor, showMinLabel: true, hideOverlap: true, formatter: formatInterval },
       },
       yAxis: {
         type: 'value', name: unit, ...energyBalanceScale(cfg),
-        axisLabel: { color: '#aebbc9' }, nameTextStyle: { color: '#aebbc9' },
+        axisLabel: { color: axisTickColor }, nameTextStyle: { color: '#aebbc9' },
         splitLine: { lineStyle: { color: '#303b4a' } },
       },
       tooltip: {
@@ -3088,7 +3099,7 @@
       const labelY = Math.max(5, Math.min(height - 5, tickY));
       context.fillStyle = '#19212d';
       context.fillRect(width - labelWidth - 3, labelY - 5, labelWidth + 3, 10);
-      context.fillStyle = '#a1acb9';
+      context.fillStyle = axisTickColor;
       context.fillText(label, width - 1, labelY);
     }
   }
@@ -3751,12 +3762,12 @@
     const dateOptions = { month: 'short', day: 'numeric' };
     const timeOptions = end - start <= 2 * 86400000 ? { hour: '2-digit', minute: '2-digit' } : {};
     const labelFormat = new Intl.DateTimeFormat(undefined, timeOptions.hour ? timeOptions : dateOptions);
-    const firstLabelFormat = new Intl.DateTimeFormat(undefined, { ...dateOptions, year: '2-digit' });
+    const showStartDate = hasScrolledStart(cfg.chartNavigator);
     const divisions = Math.min(edges.length - 1, 7, Math.max(2, Math.floor(width / 105)));
     for (let index = 0; index <= divisions; index += 1) {
       const time = edges[Math.round(index * (edges.length - 1) / divisions)];
       const label = document.createElement('span');
-      label.textContent = (index === 0 ? firstLabelFormat : labelFormat).format(time);
+      label.textContent = index === 0 && showStartDate ? localDayKey(time) : labelFormat.format(time);
       label.style.left = `${100 * x(time) / width}%`;
       axis.appendChild(label);
       context.fillStyle = '#b7ccdf33';
@@ -4355,10 +4366,6 @@
       const dayStarts = [];
       const dayIndexByKey = new Map();
       const xLabels = [];
-      const localDayKey = (tsMs) => {
-        const d = new Date(tsMs);
-        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      };
       let visibleStart;
       if (useDst) {
         const rightDay = new Date(selectedEnd);
@@ -4382,6 +4389,10 @@
           dayIndexByKey.set(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`, i);
           xLabels.push(`${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`);
         }
+      }
+      if (hasScrolledStart(navigator)) {
+        xLabels[0] = useDst ? localDayKey(visibleStart)
+          : new Date(fixedOffsetLocalMs(visibleStart, fixedOffsetMinutes)).toISOString().slice(0, 10);
       }
       const q = new URLSearchParams({
         start: String(visibleStart),
@@ -4513,14 +4524,14 @@
           type: 'category',
           data: xLabels,
           axisLine: { lineStyle: { color: '#4d5b70' } },
-          axisLabel: { color: '#aebbc9', interval: 'auto' },
+          axisLabel: { color: axisTickColor, interval: 'auto', showMinLabel: hasScrolledStart(navigator) || undefined, hideOverlap: true },
           splitArea: { show: false },
         }, [{
           type: 'category',
           data: yLabels,
           inverse: true,
           axisLine: { lineStyle: { color: '#4d5b70' } },
-          axisLabel: { color: '#aebbc9' },
+          axisLabel: { color: axisTickColor },
         }]),
         visualMap: {
           min: visualMin,
@@ -4820,7 +4831,7 @@
         offset: Math.floor(i / 2) * axisSlot,
         alignTicks: true,
         axisLine: { show: true, lineStyle: { color: '#4d5b70' } },
-        axisLabel: { color: '#aebbc9' },
+        axisLabel: { color: axisTickColor },
         splitLine: { show: i === 0, lineStyle: { color: '#2b3544' } },
         nameTextStyle: { color: '#aebbc9', fontSize: 10 },
         nameLocation: 'middle',
@@ -4886,9 +4897,11 @@
           data: xTimestamps,
           axisLine: { lineStyle: { color: '#4d5b70' } },
           axisLabel: {
-            color: '#aebbc9',
+            color: axisTickColor,
             interval: 'auto',
-            formatter: (value, idx) => formatBarAxisTickLabel(Number(value), interval, Number(idx || 0)),
+            showMinLabel: hasScrolledStart(navigator) || undefined, hideOverlap: true,
+            formatter: (value, idx) => idx === 0 && hasScrolledStart(navigator)
+              ? localDayKey(value) : formatBarAxisTickLabel(Number(value), interval),
           },
         }, yAxes),
         series: seriesDefs.map((s) => ({
@@ -5057,7 +5070,7 @@
           type: 'category',
           data: xLabels,
           axisLine: { lineStyle: { color: '#4d5b70' } },
-          axisLabel: { color: '#aebbc9', interval: 'auto' },
+          axisLabel: { color: axisTickColor, interval: 'auto' },
         },
         yAxis: {
           type: 'value',
@@ -5068,7 +5081,7 @@
           nameLocation: 'middle',
           nameGap: 32,
           axisLine: { show: true, lineStyle: { color: '#4d5b70' } },
-          axisLabel: { color: '#aebbc9' },
+          axisLabel: { color: axisTickColor },
           splitLine: { lineStyle: { color: '#2b3544' } },
         },
         series: seriesDefs.map((s) => ({
@@ -5397,7 +5410,7 @@
         axisTick: { show: false },
         splitLine: { show: true, lineStyle: { color: '#334053' } },
         axisLabel: {
-          color: '#b7c8db', fontSize: 11, margin: 4,
+          color: axisTickColor, fontSize: 11, margin: 4,
           formatter: tick => tick === 12 ? '' : plan.annual
             ? month.format(new Date(2001, tick, 1)) : String(tick * 2).padStart(2, '0'),
         },
@@ -5405,7 +5418,7 @@
       radiusAxis: {
         type: 'value', min: cfg.yMin, max: cfg.yMax, splitNumber: 4, scale: true,
         axisLine: { show: false }, axisTick: { show: false },
-        axisLabel: { color: '#90a5ba', fontSize: 10, hideOverlap: true, showMaxLabel: false },
+        axisLabel: { color: axisTickColor, fontSize: 10, hideOverlap: true, showMaxLabel: false },
         splitLine: { lineStyle: { color: '#39495b' } },
       },
       tooltip: {
@@ -5582,7 +5595,7 @@
         max: Number.isFinite(cfg.yMax) ? cfg.yMax : null,
         alignTicks: true,
         axisLine: { show: true, lineStyle: { color: '#4d5b70' } },
-        axisLabel: { color: '#aebbc9' },
+        axisLabel: { color: axisTickColor },
         splitLine: { show: i === 0, lineStyle: { color: '#2b3544' } },
         nameTextStyle: { color: '#aebbc9', fontSize: 10 },
         nameLocation: 'middle',
@@ -5623,7 +5636,7 @@
           name: 'Duration / %',
           axisLine: { lineStyle: { color: '#4d5b70' } },
           splitLine: { lineStyle: { color: '#2b3544' } },
-          axisLabel: { color: '#aebbc9' },
+          axisLabel: { color: axisTickColor },
           nameTextStyle: { color: '#aebbc9', fontSize: 10 },
         },
         yAxis: yAxes,
@@ -6043,7 +6056,7 @@
       max: Number.isFinite(cfg.yMax) ? cfg.yMax : null,
       alignTicks: true,
       axisLine: { show: true, lineStyle: { color: '#4d5b70' } },
-      axisLabel: { color: '#aebbc9' },
+      axisLabel: { color: axisTickColor },
       splitLine: { show: i === 0, lineStyle: { color: '#2b3544' } },
       nameTextStyle: { color: '#aebbc9', fontSize: 10 },
       nameLocation: 'middle',
@@ -6117,6 +6130,14 @@
         type: 'time',
         min: navigator.historyStart,
         max: navigator.end,
+        axisLabel: {
+          color: axisTickColor,
+          ...(hasScrolledStart(navigator) ? {
+            showMinLabel: true, hideOverlap: true,
+            formatter: (value, index, tick) => index === 0 ? localDayKey(value)
+              : cfg.instance.getModel().getComponent('xAxis').axis.scale.getFormattedLabel({ value, level: tick?.level }, index),
+          } : {}),
+        },
         axisLine: { lineStyle: { color: '#4d5b70' } },
         splitLine: { lineStyle: { color: '#2b3544' } },
       },
