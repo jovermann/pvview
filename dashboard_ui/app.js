@@ -1016,7 +1016,11 @@
     appendConsoleLine(`refresh start reason=${reason} charts=${ids.length} seriesPlots=${seriesPlotPanelIds.length} bars=${barPanelIds.length} heatmaps=${heatmapPanelIds.length} solarnoon=${solarNoonPanelIds.length} stats=${statPanelIds.length} mqtttables=${mqttTablePanelIds.length}`);
     const chartResults = await Promise.allSettled(ids.map((id) => refreshChart(id)));
     const seriesPlotResults = await Promise.allSettled(seriesPlotPanelIds.map((id) => refreshSeriesPlot(id, reason === 'manual-refresh')));
-    const barResults = await Promise.allSettled(barPanelIds.map((id) => refreshBar(id)));
+    const barResults = await Promise.allSettled(barPanelIds.map((id) => {
+      const cfg = charts.get(id);
+      if (cfg) cfg.resetBarRange = true;
+      return refreshBar(id);
+    }));
     const heatmapResults = await Promise.allSettled(heatmapPanelIds.map((id) => refreshHeatmap(id)));
     const solarNoonResults = await Promise.allSettled(solarNoonPanelIds.map((id) => refreshSolarNoon(id)));
     const statResults = await Promise.allSettled(statPanelIds.map((id) => refreshStat(id)));
@@ -2441,6 +2445,7 @@
       busName: busName || defaultEnergyBusName,
       busIcon: Object.hasOwn(energyBusIcons, options.busIcon) ? options.busIcon : 'busbar',
     });
+    if (balance) bindCategoryAxisPan(id, instance);
     if (live) {
       const cfg = charts.get(id);
       cfg.liveChartObserver = new ResizeObserver(() => drawLiveCharts(cfg));
@@ -3486,6 +3491,7 @@
     const start = energyStateRangeStart(cfg.stateRange, now);
     const navigator = chartNavigator(cfg, start, now, names, cfg.stateRange, energyStateRangeStart('10y', now));
     navigator.stateScope = scope;
+    bindAxisPan(cfg.id, cfg.instance, cfg.hostEl.querySelector('.energy-state-axis'));
     const layout = { left: 0, right: 0, bottom: 8 };
     navigator.layout = layout;
     cfg.instance.setOption({
@@ -4596,6 +4602,10 @@
       const interval = normalizeBarInterval(cfg.barInterval);
       const intervalMs = barIntervalMs(interval);
       const { end } = getRange();
+      if (cfg.resetBarRange) {
+        cfg.chartNavigator = null;
+        cfg.resetBarRange = false;
+      }
       const enabledRawSeries = cfg.series.filter(
         (name) => !(cfg.legendEnabledBySeries && cfg.legendEnabledBySeries[name] === false)
       );
@@ -5801,6 +5811,75 @@
     };
   }
 
+  function bindCategoryAxisPan(id, instance) {
+    const host = instance.getDom();
+    if (host.dataset.axisPanBound) return;
+    host.dataset.axisPanBound = 'true';
+    let drag = null;
+    host.addEventListener('pointerdown', event => {
+      if (event.button !== 0) return;
+      const model = instance.getModel();
+      const grid = model.getComponent('grid', 0)?.coordinateSystem?.getRect();
+      const zoom = model.getComponent('dataZoom')?.option;
+      if (!grid || !zoom) return;
+      const rect = host.getBoundingClientRect();
+      const y = event.clientY - rect.top;
+      const sliderTop = host.clientHeight - zoom.bottom - zoom.height;
+      if (y < grid.y + grid.height || y >= sliderTop) return;
+      drag = { x: event.clientX, start: Number(zoom.startValue), end: Number(zoom.endValue) };
+      host.setPointerCapture(event.pointerId);
+      host.style.cursor = 'grabbing';
+      event.preventDefault();
+    });
+    host.addEventListener('pointermove', event => {
+      if (!drag) return;
+      const model = instance.getModel();
+      const grid = model.getComponent('grid', 0)?.coordinateSystem?.getRect();
+      const count = charts.get(id)?.balanceOverview?.count;
+      if (!grid || !count) return;
+      const span = drag.end - drag.start;
+      const delta = Math.round((drag.x - event.clientX) / grid.width * count);
+      const start = Math.max(0, Math.min(count - 1 - span, drag.start + delta));
+      instance.dispatchAction({ type: 'dataZoom', dataZoomIndex: 0, startValue: start, endValue: start + span });
+    });
+    const finish = () => {
+      drag = null;
+      host.style.cursor = '';
+    };
+    host.addEventListener('pointerup', finish);
+    host.addEventListener('pointercancel', finish);
+  }
+
+  function bindAxisPan(id, instance, axis) {
+    if (axis.dataset.panBound) return;
+    axis.dataset.panBound = 'true';
+    let drag = null;
+    axis.addEventListener('pointerdown', event => {
+      if (event.button !== 0) return;
+      const nav = charts.get(id)?.chartNavigator;
+      if (!nav) return;
+      drag = { x: event.clientX, start: nav.selection.start, end: nav.selection.end };
+      axis.setPointerCapture(event.pointerId);
+      axis.style.cursor = 'grabbing';
+      event.preventDefault();
+    });
+    axis.addEventListener('pointermove', event => {
+      if (!drag) return;
+      const nav = charts.get(id)?.chartNavigator;
+      if (!nav) return;
+      const span = drag.end - drag.start;
+      const delta = Math.round((drag.x - event.clientX) / axis.clientWidth * span);
+      const start = Math.max(nav.historyStart, Math.min(nav.end - span, drag.start + delta));
+      instance.dispatchAction({ type: 'dataZoom', dataZoomIndex: 0, startValue: start, endValue: start + span });
+    });
+    const finish = () => {
+      drag = null;
+      axis.style.cursor = 'grab';
+    };
+    axis.addEventListener('pointerup', finish);
+    axis.addEventListener('pointercancel', finish);
+  }
+
   function bindChartNavigator(id, instance, refresh) {
     bindOverviewButtons(id, instance);
     let timer = null;
@@ -5825,6 +5904,38 @@
         }
       }, 120);
     };
+    const zr = instance.getZr();
+    let axisDrag = null;
+    zr.on('mousedown', event => {
+      const navigator = charts.get(id)?.chartNavigator;
+      if (!navigator?.layout || event.event?.button !== 0 || !Number.isFinite(event.offsetX)) return;
+      const chart = instance.getModel();
+      const grid = chart.getComponent('grid', 0)?.coordinateSystem?.getRect();
+      if (!grid) return;
+      const zoom = chart.getComponent('dataZoom')?.option;
+      const sliderTop = instance.getHeight() - zoom.bottom - zoom.height;
+      if (event.offsetY < grid.y + grid.height || event.offsetY >= sliderTop) return;
+      axisDrag = { x: event.offsetX, start: navigator.selection.start, end: navigator.selection.end };
+      zr.setCursorStyle('grabbing');
+    });
+    zr.on('mousemove', event => {
+      if (!axisDrag || !Number.isFinite(event.offsetX)) return;
+      const navigator = charts.get(id)?.chartNavigator;
+      const grid = instance.getModel().getComponent('grid', 0)?.coordinateSystem?.getRect();
+      if (!navigator || !grid) return;
+      const span = axisDrag.end - axisDrag.start;
+      const delta = Math.round((axisDrag.x - event.offsetX) / grid.width * span);
+      const start = Math.max(navigator.historyStart, Math.min(navigator.end - span, axisDrag.start + delta));
+      instance.dispatchAction({ type: 'dataZoom', dataZoomIndex: 0, startValue: start, endValue: start + span });
+    });
+    const finishAxisDrag = () => {
+      if (!axisDrag) return;
+      axisDrag = null;
+      zr.setCursorStyle('default');
+    };
+    zr.on('mouseup', finishAxisDrag);
+    zr.on('globalout', finishAxisDrag);
+    zr.setCursorStyle('grab');
     instance.on('datazoom', () => {
       const navigator = charts.get(id)?.chartNavigator;
       if (!navigator) return;
